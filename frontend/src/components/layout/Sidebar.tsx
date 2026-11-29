@@ -128,13 +128,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     if (onCloseMobile) onCloseMobile();
                   }}
                   className={cn(
-                    "group w-full flex items-center justify-between px-3 py-2 rounded-md text-xs font-medium transition-all duration-150 cursor-pointer",
+                    "group relative w-full flex items-center justify-between px-3 py-2 rounded-md text-xs font-medium transition-all duration-150 cursor-pointer",
                     "focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent",
                     isActive
                       ? "bg-accent-subtle text-text-primary font-semibold border border-accent-border shadow-xs"
-                      : "text-text-secondary hover:text-text-primary hover:bg-surface-hover hover:border-border-subtle border border-transparent"
+                      : "text-text-secondary hover:text-text-primary hover:bg-surface-hover hover:border-border-subtle border border-transparent active:bg-surface-active"
                   )}
                 >
+                  {/* Active Indicator Strip */}
+                  <span
+                    className={cn(
+                      "absolute left-1.5 top-2 bottom-2 w-0.5 rounded-full transition-all duration-200",
+                      isActive
+                        ? "bg-accent opacity-100 scale-y-100"
+                        : "bg-transparent opacity-0 scale-y-50 pointer-events-none"
+                    )}
+                    aria-hidden="true"
+                  />
+
                   <div className="flex items-center gap-2.5 truncate">
                     <span
                       className={cn(
