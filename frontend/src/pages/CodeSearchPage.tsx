@@ -674,12 +674,52 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
           </div>
 
           {searchResponse.results.length === 0 ? (
-            <div className="text-center py-12 rounded-lg bg-surface-card border border-border-default space-y-2">
-              <Code2 className="w-8 h-8 text-text-muted mx-auto" />
-              <h4 className="text-sm font-medium text-text-primary">No matching code chunks found</h4>
-              <p className="text-xs text-text-secondary max-w-sm mx-auto">
-                Try broadening your query, removing language or path filters, or triggering snapshot reindexing.
-              </p>
+            <div className="text-center py-12 px-4 rounded-xl bg-surface-card border border-border-default space-y-4">
+              <div className="inline-flex items-center justify-center p-3 rounded-xl bg-surface-subtle border border-border-subtle text-text-muted">
+                <Code2 className="w-6 h-6 text-text-muted" />
+              </div>
+              <div className="space-y-1.5 max-w-md mx-auto">
+                <h4 className="text-sm font-semibold text-text-primary">No matching code chunks found</h4>
+                <p className="text-xs text-text-secondary leading-relaxed">
+                  {query ? (
+                    <>
+                      No AST chunks matched your query for{" "}
+                      <code className="px-1.5 py-0.5 rounded bg-surface-elevated border border-border-subtle text-accent font-mono">
+                        {query}
+                      </code>
+                      .
+                    </>
+                  ) : (
+                    "No code chunks matched your current filter criteria."
+                  )}
+                </p>
+              </div>
+
+              <div className="max-w-md mx-auto text-left bg-surface-elevated/60 border border-border-subtle rounded-lg p-3.5 space-y-2 text-xs">
+                <span className="font-semibold text-text-primary text-[11px] uppercase tracking-wider font-mono block">
+                  Helpful Search Tips:
+                </span>
+                <ul className="text-text-secondary space-y-1 text-xs list-disc list-inside">
+                  <li>Try broader keywords or symbol stems (e.g., <code className="font-mono text-text-primary">auth</code> instead of <code className="font-mono text-text-primary">authenticate_user</code>).</li>
+                  {hasActiveFilters && (
+                    <li>Active language or path filters might be filtering out potential matches.</li>
+                  )}
+                  <li>Use <strong>Hybrid (RRF)</strong> mode to combine keyword and symbol matching.</li>
+                </ul>
+              </div>
+
+              {hasActiveFilters && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={handleClearFilters}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium text-accent bg-accent-subtle border border-accent-border hover:bg-accent/20 active:bg-accent/30 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Clear Active Filters</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
             <div className="space-y-3">
