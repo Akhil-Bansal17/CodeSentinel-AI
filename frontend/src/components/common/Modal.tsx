@@ -96,10 +96,16 @@ export const Modal: React.FC<ModalProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover transition-colors cursor-pointer shrink-0"
+            className="group relative p-1.5 rounded-md text-text-muted hover:text-text-primary hover:bg-surface-hover focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent transition-colors cursor-pointer shrink-0"
             aria-label="Close dialog"
           >
             <X className="w-4 h-4" />
+            <span
+              aria-hidden="true"
+              className="pointer-events-none absolute right-0 top-full mt-1.5 z-20 whitespace-nowrap rounded-md border border-border-default bg-surface-elevated px-2 py-1 text-[11px] font-mono text-text-secondary shadow-elevated opacity-0 translate-y-0.5 transition-all duration-150 group-hover:opacity-100 group-hover:translate-y-0 group-focus-visible:opacity-100 group-focus-visible:translate-y-0"
+            >
+              Close <span className="text-text-muted">(Esc)</span>
+            </span>
           </button>
         </div>
 
