@@ -415,14 +415,14 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
       {/* Search Input & Controls */}
       <form onSubmit={(e) => handleSearch(e)} className="space-y-4">
         <div className="space-y-2">
-          <div className="relative flex items-center">
-            <Search className="absolute left-3.5 w-4 h-4 text-text-muted pointer-events-none" />
+          <div className="group relative flex items-center">
+            <Search className="absolute left-3.5 w-4 h-4 text-text-muted group-focus-within:text-accent transition-colors duration-150 pointer-events-none" />
             <input
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search symbols, functions, classes, or code concepts (e.g. authenticate_user, calculate_health)..."
-              className="w-full pl-10 pr-24 py-2.5 rounded-lg bg-surface-card border border-border-default text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-all shadow-inner"
+              className="w-full pl-10 pr-24 py-2.5 rounded-lg bg-surface-card border border-border-default hover:border-border-strong text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-indigo-500/25 transition-all duration-150 shadow-inner"
             />
             {query && (
               <button
