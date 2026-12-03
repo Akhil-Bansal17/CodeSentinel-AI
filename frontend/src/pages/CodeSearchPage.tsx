@@ -71,6 +71,7 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
 
   const searchRequestIdRef = useRef<number>(0);
   const prevRepoIdRef = useRef<string>(selectedRepoId);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   // When selected repository changes, invalidate stale search response, in-flight searches, and chunk inspection
   useEffect(() => {
@@ -418,17 +419,23 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
           <div className="group relative flex items-center">
             <Search className="absolute left-3.5 w-4 h-4 text-text-muted group-focus-within:text-accent transition-colors duration-150 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search symbols, functions, classes, or code concepts (e.g. authenticate_user, calculate_health)..."
-              className="w-full pl-10 pr-24 py-2.5 rounded-lg bg-surface-card border border-border-default hover:border-border-strong text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-indigo-500/25 transition-all duration-150 shadow-inner"
+              className={`w-full pl-10 ${query ? "pr-28" : "pr-24"} py-2.5 rounded-lg bg-surface-card border border-border-default hover:border-border-strong text-sm text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent focus:ring-2 focus:ring-indigo-500/25 transition-all duration-150 shadow-inner`}
             />
             {query && (
               <button
                 type="button"
-                onClick={() => setQuery("")}
-                className="absolute right-20 text-text-muted hover:text-text-primary p-1 transition-colors"
+                onClick={() => {
+                  setQuery("");
+                  searchInputRef.current?.focus();
+                }}
+                aria-label="Clear search query"
+                title="Clear search query"
+                className="absolute right-20 text-text-muted hover:text-text-primary hover:bg-surface-hover rounded p-1 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
