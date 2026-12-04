@@ -378,13 +378,19 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ healthState }) => {
                 className={`p-2.5 rounded-lg border text-xs flex items-center gap-2 ${
                   githubTestResult.type === "success"
                     ? "bg-status-success-bg border-status-success-border text-status-success-text"
+                    : githubTestResult.type === "warning"
+                    ? "bg-status-warning-bg border-status-warning-border text-status-warning-text"
                     : "bg-status-danger-bg border-status-danger-border text-status-danger-text"
                 }`}
               >
                 {githubTestResult.type === "success" ? (
                   <CheckCircle2 className="w-4 h-4 shrink-0 text-status-success" />
                 ) : (
-                  <AlertCircle className="w-4 h-4 shrink-0 text-status-danger" />
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 ${
+                      githubTestResult.type === "warning" ? "text-status-warning" : "text-status-danger"
+                    }`}
+                  />
                 )}
                 <span>{githubTestResult.message}</span>
               </div>
