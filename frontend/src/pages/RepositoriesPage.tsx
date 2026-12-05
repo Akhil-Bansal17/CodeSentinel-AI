@@ -418,7 +418,7 @@ export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
                   <div
                     key={repo.id}
                     onClick={() => handleSelectRepository(repo)}
-                    className="p-4 rounded-lg bg-surface-card border border-border-default hover:border-border-strong hover:bg-surface-card-hover transition-all cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
+                    className="p-4 rounded-lg bg-surface-card border border-border-default hover:border-accent-border hover:bg-surface-card-hover hover:shadow-card active:bg-surface-hover transition-all duration-150 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-center gap-2.5 flex-wrap">
@@ -486,9 +486,9 @@ export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 text-xs font-medium text-text-muted group-hover:text-text-primary self-end sm:self-center transition-colors">
+                    <div className="flex items-center gap-2 text-xs font-medium text-text-muted group-hover:text-accent self-end sm:self-center transition-colors duration-150">
                       <span>View Details</span>
-                      <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-text-primary group-hover:translate-x-0.5 transition-all" />
+                      <ChevronRight className="w-4 h-4 text-text-muted group-hover:text-accent group-hover:translate-x-0.5 transition-all duration-150" />
                     </div>
                   </div>
                 );
