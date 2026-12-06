@@ -535,26 +535,36 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
             <select
               value={languageFilter}
               onChange={(e) => setLanguageFilter(e.target.value)}
-              className="px-2.5 py-1 rounded bg-surface-elevated border border-border-default text-text-secondary text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors"
+              aria-label="Filter by language"
+              className={`px-2.5 py-1 rounded border text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer ${
+                languageFilter
+                  ? "bg-accent-subtle border-accent-border text-text-primary font-medium"
+                  : "bg-surface-elevated border-border-default hover:border-border-strong text-text-secondary"
+              }`}
             >
-              <option value="">All Languages</option>
-              <option value="Python">Python</option>
-              <option value="TypeScript">TypeScript</option>
-              <option value="JavaScript">JavaScript</option>
-              <option value="Markdown">Markdown</option>
+              <option value="" className="bg-surface-card text-text-primary">All Languages</option>
+              <option value="Python" className="bg-surface-card text-text-primary">Python</option>
+              <option value="TypeScript" className="bg-surface-card text-text-primary">TypeScript</option>
+              <option value="JavaScript" className="bg-surface-card text-text-primary">JavaScript</option>
+              <option value="Markdown" className="bg-surface-card text-text-primary">Markdown</option>
             </select>
 
             <select
               value={symbolTypeFilter}
               onChange={(e) => setSymbolTypeFilter(e.target.value)}
-              className="px-2.5 py-1 rounded bg-surface-elevated border border-border-default text-text-secondary text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors"
+              aria-label="Filter by symbol type"
+              className={`px-2.5 py-1 rounded border text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer ${
+                symbolTypeFilter
+                  ? "bg-accent-subtle border-accent-border text-text-primary font-medium"
+                  : "bg-surface-elevated border-border-default hover:border-border-strong text-text-secondary"
+              }`}
             >
-              <option value="">All Symbol Types</option>
-              <option value="function">Function</option>
-              <option value="class">Class</option>
-              <option value="import">Import Block</option>
-              <option value="doc">Documentation</option>
-              <option value="code_block">Code Block</option>
+              <option value="" className="bg-surface-card text-text-primary">All Symbol Types</option>
+              <option value="function" className="bg-surface-card text-text-primary">Function</option>
+              <option value="class" className="bg-surface-card text-text-primary">Class</option>
+              <option value="import" className="bg-surface-card text-text-primary">Import Block</option>
+              <option value="doc" className="bg-surface-card text-text-primary">Documentation</option>
+              <option value="code_block" className="bg-surface-card text-text-primary">Code Block</option>
             </select>
 
             <input
@@ -562,7 +572,12 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
               value={filePathFilter}
               onChange={(e) => setFilePathFilter(e.target.value)}
               placeholder="Filter by path..."
-              className="px-2.5 py-1 rounded bg-surface-elevated border border-border-default text-text-secondary text-xs w-32 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent placeholder:text-text-muted transition-colors"
+              aria-label="Filter by file path"
+              className={`px-2.5 py-1 rounded border text-xs w-32 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent placeholder:text-text-muted transition-colors ${
+                filePathFilter
+                  ? "bg-accent-subtle border-accent-border text-text-primary font-medium"
+                  : "bg-surface-elevated border-border-default hover:border-border-strong text-text-secondary"
+              }`}
             />
 
             {hasActiveFilters && (
