@@ -72,6 +72,16 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ initialRepoId 
 
   const [sessionHistory, setSessionHistory] = useState<QASessionItem[]>([]);
   const [copiedAnswer, setCopiedAnswer] = useState<boolean>(false);
+  const [copiedHistoryId, setCopiedHistoryId] = useState<string | null>(null);
+  const copyHistoryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyHistoryTimerRef.current) {
+        clearTimeout(copyHistoryTimerRef.current);
+      }
+    };
+  }, []);
 
   const [isEvidenceExpanded, setIsEvidenceExpanded] = useState<boolean>(true);
   const [inspectingChunk, setInspectingChunk] = useState<CodeChunkDetail | null>(null);
@@ -242,6 +252,25 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ initialRepoId 
     } else {
       setCopiedAnswer(true);
       setTimeout(() => setCopiedAnswer(false), 2000);
+    }
+  };
+
+  const handleCopyHistoryQuestion = (item: QASessionItem) => {
+    if (!item.question) return;
+    const markCopied = () => {
+      if (copyHistoryTimerRef.current) {
+        clearTimeout(copyHistoryTimerRef.current);
+      }
+      setCopiedHistoryId(item.id);
+      copyHistoryTimerRef.current = setTimeout(() => {
+        setCopiedHistoryId(null);
+      }, 2000);
+    };
+
+    if (navigator?.clipboard?.writeText) {
+      navigator.clipboard.writeText(item.question).then(markCopied).catch(markCopied);
+    } else {
+      markCopied();
     }
   };
 
@@ -459,24 +488,54 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ initialRepoId 
             <span className="font-medium">Session Inquiries ({currentRepoHistory.length}):</span>
           </div>
           <div className="flex flex-wrap gap-2">
-            {currentRepoHistory.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => {
-                  setQuestion(item.question);
-                  setQaResponse(item.response);
-                }}
-                className={`text-xs px-2.5 py-1 rounded-md border text-left truncate max-w-xs transition-colors cursor-pointer ${
-                  qaResponse?.question === item.question
-                    ? "bg-accent-subtle text-accent border-accent-border font-medium"
-                    : "bg-surface-elevated text-text-secondary border-border-default hover:border-accent-border hover:text-text-primary"
-                }`}
-                title={item.question}
-              >
-                {item.question}
-              </button>
-            ))}
+            {currentRepoHistory.map((item) => {
+              const isSelected = qaResponse?.question === item.question;
+              const isCopied = copiedHistoryId === item.id;
+              return (
+                <div
+                  key={item.id}
+                  className={`inline-flex items-center rounded-md border text-xs max-w-xs transition-colors ${
+                    isSelected
+                      ? "bg-accent-subtle text-accent border-accent-border font-medium"
+                      : "bg-surface-elevated text-text-secondary border-border-default hover:border-accent-border hover:text-text-primary"
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuestion(item.question);
+                      setQaResponse(item.response);
+                    }}
+                    className="pl-2.5 pr-1.5 py-1 text-left truncate cursor-pointer focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent rounded-l-md"
+                    title={item.question}
+                  >
+                    {item.question}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyHistoryQuestion(item)}
+                    aria-label={isCopied ? `Copied question: ${item.question}` : `Copy question: ${item.question}`}
+                    title={isCopied ? "Copied!" : "Copy question"}
+                    className={`pr-2 pl-1.5 py-1 border-l flex items-center gap-1 transition-colors cursor-pointer shrink-0 rounded-r-md focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-accent ${
+                      isSelected ? "border-accent-border" : "border-border-subtle"
+                    } ${
+                      isCopied
+                        ? "text-emerald-400"
+                        : "text-text-muted hover:text-text-primary"
+                    }`}
+                  >
+                    {isCopied ? (
+                      <>
+                        <Check className="w-3 h-3 text-emerald-400" aria-hidden="true" />
+                        <span className="text-[10px] font-mono">Copied</span>
+                      </>
+                    ) : (
+                      <Copy className="w-3 h-3" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
