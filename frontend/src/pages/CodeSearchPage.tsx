@@ -478,11 +478,10 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
             <button
               type="button"
               onClick={() => setSearchMode("hybrid")}
-              className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${
-                searchMode === "hybrid"
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${searchMode === "hybrid"
                   ? "bg-accent-subtle text-accent border border-accent-border"
                   : "text-text-secondary hover:text-text-primary hover:bg-surface-hover/60 border border-transparent"
-              }`}
+                }`}
             >
               <Sparkles className="w-3.5 h-3.5 text-accent" />
               <span>Hybrid (RRF)</span>
@@ -496,11 +495,10 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
             <button
               type="button"
               onClick={() => setSearchMode("lexical")}
-              className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${
-                searchMode === "lexical"
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${searchMode === "lexical"
                   ? "bg-accent-subtle text-accent border border-accent-border"
                   : "text-text-secondary hover:text-text-primary hover:bg-surface-hover/60 border border-transparent"
-              }`}
+                }`}
             >
               <FileCode className="w-3.5 h-3.5 text-status-info" />
               <span>Lexical (BM25)</span>
@@ -509,11 +507,10 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
             <button
               type="button"
               onClick={() => setSearchMode("semantic")}
-              className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${
-                searchMode === "semantic"
+              className={`px-3 py-1.5 rounded-md font-medium transition-colors flex items-center gap-1.5 ${searchMode === "semantic"
                   ? "bg-accent-subtle text-accent border border-accent-border"
                   : "text-text-secondary hover:text-text-primary hover:bg-surface-hover/60 border border-transparent"
-              }`}
+                }`}
             >
               <Binary className="w-3.5 h-3.5 text-accent" />
               <span>Semantic (Vector)</span>
@@ -536,11 +533,10 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
               value={languageFilter}
               onChange={(e) => setLanguageFilter(e.target.value)}
               aria-label="Filter by language"
-              className={`px-2.5 py-1 rounded border text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer ${
-                languageFilter
+              className={`px-2.5 py-1 rounded border text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer ${languageFilter
                   ? "bg-accent-subtle border-accent-border text-text-primary font-medium"
                   : "bg-surface-elevated border-border-default hover:border-border-strong text-text-secondary"
-              }`}
+                }`}
             >
               <option value="" className="bg-surface-card text-text-primary">All Languages</option>
               <option value="Python" className="bg-surface-card text-text-primary">Python</option>
@@ -553,11 +549,10 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
               value={symbolTypeFilter}
               onChange={(e) => setSymbolTypeFilter(e.target.value)}
               aria-label="Filter by symbol type"
-              className={`px-2.5 py-1 rounded border text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer ${
-                symbolTypeFilter
+              className={`px-2.5 py-1 rounded border text-xs focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent transition-colors cursor-pointer ${symbolTypeFilter
                   ? "bg-accent-subtle border-accent-border text-text-primary font-medium"
                   : "bg-surface-elevated border-border-default hover:border-border-strong text-text-secondary"
-              }`}
+                }`}
             >
               <option value="" className="bg-surface-card text-text-primary">All Symbol Types</option>
               <option value="function" className="bg-surface-card text-text-primary">Function</option>
@@ -573,11 +568,10 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
               onChange={(e) => setFilePathFilter(e.target.value)}
               placeholder="Filter by path..."
               aria-label="Filter by file path"
-              className={`px-2.5 py-1 rounded border text-xs w-32 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent placeholder:text-text-muted transition-colors ${
-                filePathFilter
+              className={`px-2.5 py-1 rounded border text-xs w-32 focus:outline-none focus:border-accent focus:ring-1 focus:ring-accent placeholder:text-text-muted transition-colors ${filePathFilter
                   ? "bg-accent-subtle border-accent-border text-text-primary font-medium"
                   : "bg-surface-elevated border-border-default hover:border-border-strong text-text-secondary"
-              }`}
+                }`}
             />
 
             {hasActiveFilters && (
