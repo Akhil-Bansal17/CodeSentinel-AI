@@ -1,12 +1,51 @@
-import React from "react";
+import React, { useId } from "react";
 import { AlertCircle, FileCheck, FileX, ShieldAlert } from "lucide-react";
 import { AnalysisRun } from "../../types/analysis";
+
+const SEVERITY_LEVELS = [
+  {
+    key: "CRITICAL",
+    label: "CRITICAL",
+    badgeClass: "bg-danger-bg border-danger-border text-danger-text",
+    dotClass: "bg-danger",
+    description: "Immediate high-impact security sink or critical safety failure requiring urgent remediation.",
+  },
+  {
+    key: "HIGH",
+    label: "HIGH",
+    badgeClass: "bg-warning-bg border-warning-border text-warning-text",
+    dotClass: "bg-warning",
+    description: "Serious security weakness or major static defect that should be prioritized promptly.",
+  },
+  {
+    key: "MEDIUM",
+    label: "MEDIUM",
+    badgeClass: "bg-amber-500/10 border-amber-500/30 text-amber-300",
+    dotClass: "bg-amber-400",
+    description: "Moderate maintainability concern or conditional risk warranting planned remediation.",
+  },
+  {
+    key: "LOW",
+    label: "LOW",
+    badgeClass: "bg-info-bg border-info-border text-info-text",
+    dotClass: "bg-info",
+    description: "Minor code quality issue or defensive hardening opportunity with low operational risk.",
+  },
+  {
+    key: "INFO",
+    label: "INFO",
+    badgeClass: "bg-surface-hover border-border-default text-text-secondary",
+    dotClass: "bg-text-muted",
+    description: "Informational diagnostic signal surfaced for architectural awareness.",
+  },
+] as const;
 
 interface AnalysisSummaryCardsProps {
   run: AnalysisRun;
 }
 
 export const AnalysisSummaryCards: React.FC<AnalysisSummaryCardsProps> = ({ run }) => {
+  const baseId = useId();
   const summary = run.summary_json || {};
   const severityDist: Record<string, number> =
     (summary.severity_distribution as Record<string, number>) || {};
@@ -77,30 +116,28 @@ export const AnalysisSummaryCards: React.FC<AnalysisSummaryCardsProps> = ({ run 
             </span>
 
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-danger-bg border border-danger-border text-danger-text text-xs font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-danger" />
-                CRITICAL: {severityDist["CRITICAL"] ?? 0}
-              </span>
-
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-warning-bg border border-warning-border text-warning-text text-xs font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-warning" />
-                HIGH: {severityDist["HIGH"] ?? 0}
-              </span>
-
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-                MEDIUM: {severityDist["MEDIUM"] ?? 0}
-              </span>
-
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-info-bg border border-info-border text-info-text text-xs font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-info" />
-                LOW: {severityDist["LOW"] ?? 0}
-              </span>
-
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-surface-hover border border-border-default text-text-secondary text-xs font-medium">
-                <span className="w-1.5 h-1.5 rounded-full bg-text-muted" />
-                INFO: {severityDist["INFO"] ?? 0}
-              </span>
+              {SEVERITY_LEVELS.map((sev) => {
+                const tooltipId = `${baseId}-severity-${sev.key.toLowerCase()}`;
+                return (
+                  <div key={sev.key} className="group relative inline-flex">
+                    <span
+                      tabIndex={0}
+                      aria-describedby={tooltipId}
+                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-xs font-medium cursor-help focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent ${sev.badgeClass}`}
+                    >
+                      <span className={`w-1.5 h-1.5 rounded-full ${sev.dotClass}`} aria-hidden="true" />
+                      {sev.label}: {severityDist[sev.key] ?? 0}
+                    </span>
+                    <span
+                      id={tooltipId}
+                      role="tooltip"
+                      className="pointer-events-none absolute left-0 top-full mt-1.5 z-20 w-56 rounded-md border border-border-default bg-surface-elevated px-2.5 py-1.5 text-[11px] font-normal leading-snug text-text-secondary shadow-elevated opacity-0 translate-y-0.5 transition-all duration-150 group-hover:opacity-100 group-hover:translate-y-0 group-focus-within:opacity-100 group-focus-within:translate-y-0"
+                    >
+                      {sev.description}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 
