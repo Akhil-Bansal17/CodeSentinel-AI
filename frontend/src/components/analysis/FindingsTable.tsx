@@ -239,7 +239,7 @@ export const FindingsTable: React.FC<FindingsTableProps> = ({ analysisId }) => {
                     <tr
                       key={f.id}
                       onClick={() => setSelectedFinding(f)}
-                      className="hover:bg-surface-hover/70 transition-colors cursor-pointer group"
+                      className="hover:bg-surface-card-hover transition-colors duration-150 cursor-pointer group"
                     >
                       {/* Severity */}
                       <td className="py-2.5 px-4 whitespace-nowrap">
@@ -274,7 +274,7 @@ export const FindingsTable: React.FC<FindingsTableProps> = ({ analysisId }) => {
                           )}
                           <span className="truncate">{f.title}</span>
                         </div>
-                        <div className="font-mono text-[11px] text-text-muted flex items-center gap-1 truncate">
+                        <div className="font-mono text-[11px] text-text-muted group-hover:text-text-secondary transition-colors flex items-center gap-1 truncate">
                           <FileCode className="w-3 h-3 text-text-disabled shrink-0" />
                           <span>
                             {f.file_path}:{f.start_line}
