@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   RotateCw,
@@ -9,6 +9,8 @@ import {
   Clock,
   ExternalLink,
   AlertTriangle,
+  Copy,
+  Check,
 } from "lucide-react";
 import { GithubIcon } from "../common/GithubIcon";
 import { StatusBadge } from "../common/StatusBadge";
@@ -32,6 +34,48 @@ export const RepositoryHeader: React.FC<RepositoryHeaderProps> = ({
   const [isReingesting, setIsReingesting] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyUrl = async () => {
+    if (!repository.source_url) return;
+    let copied = false;
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(repository.source_url);
+        copied = true;
+      } else {
+        const textArea = document.createElement("textarea");
+        textArea.value = repository.source_url;
+        textArea.style.position = "fixed";
+        textArea.style.opacity = "0";
+        document.body.appendChild(textArea);
+        textArea.select();
+        copied = document.execCommand("copy");
+        document.body.removeChild(textArea);
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (copied) {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+      setCopiedUrl(true);
+      copyTimerRef.current = setTimeout(() => {
+        setCopiedUrl(false);
+      }, 2000);
+    }
+  };
 
   const handleReingest = async () => {
     if (repository.source_type === "local") {
@@ -161,15 +205,33 @@ export const RepositoryHeader: React.FC<RepositoryHeaderProps> = ({
 
           <div className="flex items-center gap-x-5 gap-y-1.5 text-xs text-text-muted flex-wrap">
             {repository.source_url && (
-              <a
-                href={repository.source_url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1 text-text-secondary hover:text-accent transition-colors font-mono hover:underline underline-offset-2"
-              >
-                <ExternalLink className="w-3 h-3 text-text-muted shrink-0" />
-                <span className="truncate max-w-[260px] sm:max-w-md">{repository.source_url}</span>
-              </a>
+              <div className="inline-flex items-center gap-1.5 min-w-0">
+                <a
+                  href={repository.source_url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 text-text-secondary hover:text-accent transition-colors font-mono hover:underline underline-offset-2 min-w-0"
+                >
+                  <ExternalLink className="w-3 h-3 text-text-muted shrink-0" />
+                  <span className="truncate max-w-[260px] sm:max-w-md">{repository.source_url}</span>
+                </a>
+                <button
+                  type="button"
+                  onClick={handleCopyUrl}
+                  aria-label={copiedUrl ? "Repository URL copied" : "Copy repository URL"}
+                  title={copiedUrl ? "Copied!" : "Copy repository URL"}
+                  className="inline-flex items-center gap-1 p-1 rounded border border-transparent text-text-muted hover:text-text-primary hover:bg-surface-hover hover:border-border-subtle focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-accent transition-colors cursor-pointer shrink-0"
+                >
+                  {copiedUrl ? (
+                    <>
+                      <Check className="w-3 h-3 text-status-success" aria-hidden="true" />
+                      <span className="text-[11px] font-mono text-status-success">Copied</span>
+                    </>
+                  ) : (
+                    <Copy className="w-3 h-3" aria-hidden="true" />
+                  )}
+                </button>
+              </div>
             )}
             {repository.default_branch && (
               <span className="inline-flex items-center gap-1.5 font-mono">
