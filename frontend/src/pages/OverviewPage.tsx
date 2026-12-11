@@ -322,63 +322,67 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* Service Name */}
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-2 font-mono">
-              <span>API Service</span>
-              <Server className="w-3.5 h-3.5 text-text-muted" />
-            </div>
-            <div className="text-base font-semibold text-text-primary font-mono truncate">
-              {healthState.data?.service || "codesentinel-api"}
-            </div>
-            <div className="text-xs text-text-muted mt-1">FastAPI Backend Service</div>
-          </Card>
-
-          {/* Service Version */}
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-2 font-mono">
-              <span>API Version</span>
-              <Terminal className="w-3.5 h-3.5 text-text-muted" />
-            </div>
-            <div className="text-base font-semibold text-text-primary font-mono">
-              v{healthState.data?.version || "0.1.0"}
-            </div>
-            <div className="text-xs text-text-muted mt-1">Operational API Engine</div>
-          </Card>
-
-          {/* Database Status */}
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-2 font-mono">
-              <span>Database Dialect</span>
-              <Database className="w-3.5 h-3.5 text-text-muted" />
-            </div>
-            <div className="text-base font-semibold text-text-primary font-mono capitalize flex items-center gap-1.5">
-              {healthState.data?.database === "connected" ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-status-success shrink-0" />
-                  <span>Database Ready</span>
-                </>
+          {[
+            {
+              label: "API Service",
+              icon: <Server className="w-3.5 h-3.5 text-text-muted" />,
+              value: healthState.data?.service || "codesentinel-api",
+              valueClass: "truncate",
+              subtitle: "FastAPI Backend Service",
+            },
+            {
+              label: "API Version",
+              icon: <Terminal className="w-3.5 h-3.5 text-text-muted" />,
+              value: `v${healthState.data?.version || "0.1.0"}`,
+              valueClass: "",
+              subtitle: "Operational API Engine",
+            },
+            {
+              label: "Database Dialect",
+              icon: <Database className="w-3.5 h-3.5 text-text-muted" />,
+              value:
+                healthState.data?.database === "connected" ? (
+                  <>
+                    <CheckCircle2 className="w-4 h-4 text-status-success shrink-0" />
+                    <span>Database Ready</span>
+                  </>
+                ) : (
+                  <>
+                    <AlertCircle className="w-4 h-4 text-status-warning shrink-0" />
+                    <span>{healthState.data?.database || "Disconnected"}</span>
+                  </>
+                ),
+              valueClass: "capitalize flex items-center gap-1.5",
+              subtitle: "SQLAlchemy & Alembic Engine",
+            },
+            {
+              label: "Environment",
+              icon: <Shield className="w-3.5 h-3.5 text-text-muted" />,
+              value: healthState.data?.environment || "Development",
+              valueClass: "capitalize",
+              subtitle: "Strict Validation Mode",
+            },
+          ].map((item) => (
+            <Card key={item.label} variant="flat" padding="sm">
+              <div className="flex items-center justify-between text-xs text-text-muted mb-2 font-mono">
+                <span>{item.label}</span>
+                {item.icon}
+              </div>
+              {healthState.isLoading ? (
+                <div className="space-y-1.5 py-0.5">
+                  <SkeletonLoader variant="rectangular" className="h-5 w-28 rounded-sm" />
+                  <SkeletonLoader variant="rectangular" className="h-3.5 w-32 rounded-sm" />
+                </div>
               ) : (
                 <>
-                  <AlertCircle className="w-4 h-4 text-status-warning shrink-0" />
-                  <span>{healthState.data?.database || "Disconnected"}</span>
+                  <div className={`text-base font-semibold text-text-primary font-mono ${item.valueClass}`}>
+                    {item.value}
+                  </div>
+                  <div className="text-xs text-text-muted mt-1">{item.subtitle}</div>
                 </>
               )}
-            </div>
-            <div className="text-xs text-text-muted mt-1">SQLAlchemy &amp; Alembic Engine</div>
-          </Card>
-
-          {/* Active Environment */}
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-2 font-mono">
-              <span>Environment</span>
-              <Shield className="w-3.5 h-3.5 text-text-muted" />
-            </div>
-            <div className="text-base font-semibold text-text-primary font-mono capitalize">
-              {healthState.data?.environment || "Development"}
-            </div>
-            <div className="text-xs text-text-muted mt-1">Strict Validation Mode</div>
-          </Card>
+            </Card>
+          ))}
         </div>
       </section>
 
