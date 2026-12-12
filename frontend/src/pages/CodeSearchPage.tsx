@@ -673,6 +673,17 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
               </p>
             </div>
           </div>
+
+          <div className="flex items-center gap-2 pt-3 border-t border-border-subtle text-xs text-text-muted flex-wrap">
+            <Search className="w-3.5 h-3.5 text-accent shrink-0" aria-hidden="true" />
+            <span>
+              Type a symbol name, file concept, or keyword in the search bar above to begin (e.g.,{" "}
+              <code className="px-1.5 py-0.5 rounded bg-surface-elevated border border-border-subtle text-text-primary font-mono text-[11px]">
+                authenticate_user
+              </code>
+              ).
+            </span>
+          </div>
         </div>
       )}
 
