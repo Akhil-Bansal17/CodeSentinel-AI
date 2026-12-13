@@ -29,6 +29,7 @@ import { repositoryService } from "../services/repositoryService";
 import { searchService } from "../services/searchService";
 import { ChunkDetailModal } from "../components/search/ChunkDetailModal";
 import { StatusBadge } from "../components/common/StatusBadge";
+import { CodeBlock } from "../components/common/CodeBlock";
 import { RepositoryContext } from "../context/RepositoryContext";
 
 interface AIAssistantPageProps {
@@ -52,6 +53,35 @@ const SAMPLE_QUESTIONS = [
   "How does the application calculate codebase health?",
   "Which modules depend on a particular service?",
 ];
+
+type AnswerSegment =
+  | { type: "text"; content: string }
+  | { type: "code"; language?: string; content: string };
+
+function parseAnswerSegments(answer: string): AnswerSegment[] {
+  const segments: AnswerSegment[] = [];
+  const fenceRegex = /```([a-zA-Z0-9_+-]*)[ \t]*\r?\n([\s\S]*?)```/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = fenceRegex.exec(answer)) !== null) {
+    if (match.index > lastIndex) {
+      const text = answer.slice(lastIndex, match.index).trim();
+      if (text) segments.push({ type: "text", content: text });
+    }
+    const language = match[1]?.trim() || undefined;
+    const code = match[2].replace(/\r?\n$/, "");
+    segments.push({ type: "code", language, content: code });
+    lastIndex = fenceRegex.lastIndex;
+  }
+
+  if (lastIndex < answer.length) {
+    const trailing = answer.slice(lastIndex).trim();
+    if (trailing) segments.push({ type: "text", content: trailing });
+  }
+
+  return segments.length > 0 ? segments : [{ type: "text", content: answer }];
+}
 
 export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ initialRepoId }) => {
   const repoContext = useContext(RepositoryContext);
@@ -667,8 +697,26 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ initialRepoId 
 
             {/* Answer Body */}
             <div className="p-6 space-y-4">
-              <div className="prose prose-invert prose-sm max-w-none text-text-primary text-xs sm:text-sm leading-relaxed whitespace-pre-line">
-                {qaResponse.answer}
+              <div className="space-y-3">
+                {parseAnswerSegments(qaResponse.answer).map((seg, idx) =>
+                  seg.type === "code" ? (
+                    <CodeBlock
+                      key={idx}
+                      code={seg.content}
+                      language={seg.language}
+                      showLineNumbers={seg.content.includes("\n")}
+                      isDiff={seg.language?.toLowerCase() === "diff"}
+                      maxHeight="320px"
+                    />
+                  ) : (
+                    <div
+                      key={idx}
+                      className="text-text-primary text-xs sm:text-sm leading-relaxed whitespace-pre-line"
+                    >
+                      {seg.content}
+                    </div>
+                  )
+                )}
               </div>
 
               {/* Insufficient Evidence Notice */}
@@ -751,7 +799,7 @@ export const AIAssistantPage: React.FC<AIAssistantPageProps> = ({ initialRepoId 
                           </div>
                         </div>
 
-                        <div className="p-2.5 rounded bg-surface-base border border-border-default font-mono text-[11px] text-text-secondary overflow-x-auto max-h-32 selection:bg-accent-subtle">
+                        <div className="p-3 rounded-md bg-[#0d0d11] border border-border-default font-mono text-xs text-text-primary leading-relaxed overflow-x-auto max-h-40 selection:bg-accent-subtle">
                           <pre className="whitespace-pre">{ev.excerpt}</pre>
                         </div>
                       </div>
