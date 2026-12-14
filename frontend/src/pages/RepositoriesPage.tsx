@@ -406,7 +406,7 @@ export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
           ) : (
             /* Repository Cards Grid/List */
             <div className="space-y-3">
-              {filteredRepositories.map((repo) => {
+              {filteredRepositories.map((repo, index) => {
                 const snap = repo.latest_snapshot;
                 const topLangs = snap?.language_distribution
                   ? Object.entries(snap.language_distribution)
@@ -418,7 +418,10 @@ export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
                   <div
                     key={repo.id}
                     onClick={() => handleSelectRepository(repo)}
-                    className="p-4 rounded-lg bg-surface-card border border-border-default hover:border-accent-border hover:bg-surface-card-hover hover:shadow-card active:bg-surface-hover transition-all duration-150 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group"
+                    className={cn(
+                      "p-4 rounded-lg border border-border-default hover:border-accent-border hover:bg-surface-card-hover hover:shadow-card active:bg-surface-hover transition-all duration-150 cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-4 group",
+                      index % 2 === 1 ? "bg-surface-subtle" : "bg-surface-card"
+                    )}
                   >
                     <div className="space-y-2.5">
                       <div className="flex items-center gap-2.5 flex-wrap">
