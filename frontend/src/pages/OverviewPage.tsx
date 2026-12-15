@@ -159,49 +159,71 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       {/* Aggregated Deterministic Metrics (Only displayed when repositories exist) */}
       {repositories.length > 0 && (
         <section aria-label="Portfolio Summary" className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-1 font-mono">
-              <span>Tracked Repos</span>
-              <FolderGit2 className="w-3.5 h-3.5 text-accent" />
-            </div>
-            <div className="text-xl font-bold text-text-primary font-mono">
-              {portfolioMetrics.repoCount}
-            </div>
-            <div className="text-[11px] text-text-muted mt-0.5">Active repository projects</div>
-          </Card>
-
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-1 font-mono">
-              <span>Source Files</span>
-              <FileCode className="w-3.5 h-3.5 text-text-muted" />
-            </div>
-            <div className="text-xl font-bold text-text-primary font-mono">
-              {portfolioMetrics.totalFiles.toLocaleString()}
-            </div>
-            <div className="text-[11px] text-text-muted mt-0.5">Indexed across snapshots</div>
-          </Card>
-
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-1 font-mono">
-              <span>Lines of Code</span>
-              <Code2 className="w-3.5 h-3.5 text-text-muted" />
-            </div>
-            <div className="text-xl font-bold text-text-primary font-mono">
-              {portfolioMetrics.totalLoc.toLocaleString()}
-            </div>
-            <div className="text-[11px] text-text-muted mt-0.5">Verified deterministic LOC</div>
-          </Card>
-
-          <Card variant="flat" padding="sm">
-            <div className="flex items-center justify-between text-xs text-text-muted mb-1 font-mono">
-              <span>Languages</span>
-              <Cpu className="w-3.5 h-3.5 text-text-muted" />
-            </div>
-            <div className="text-xl font-bold text-text-primary font-mono">
-              {portfolioMetrics.activeLanguageCount}
-            </div>
-            <div className="text-[11px] text-text-muted mt-0.5">Polyglot AST classifiers</div>
-          </Card>
+          {[
+            {
+              label: "Tracked Repos",
+              value: portfolioMetrics.repoCount,
+              subtitle: "Active repository projects",
+              icon: <FolderGit2 className="w-3.5 h-3.5" />,
+              accentIcon: true,
+            },
+            {
+              label: "Source Files",
+              value: portfolioMetrics.totalFiles.toLocaleString(),
+              subtitle: "Indexed across snapshots",
+              icon: <FileCode className="w-3.5 h-3.5" />,
+              accentIcon: false,
+            },
+            {
+              label: "Lines of Code",
+              value: portfolioMetrics.totalLoc.toLocaleString(),
+              subtitle: "Verified deterministic LOC",
+              icon: <Code2 className="w-3.5 h-3.5" />,
+              accentIcon: false,
+            },
+            {
+              label: "Languages",
+              value: portfolioMetrics.activeLanguageCount,
+              subtitle: "Polyglot AST classifiers",
+              icon: <Cpu className="w-3.5 h-3.5" />,
+              accentIcon: false,
+            },
+          ].map((metric) => (
+            <Card
+              key={metric.label}
+              variant="flat"
+              padding="sm"
+              className="group border-border-default hover:border-accent-border hover:bg-surface-card transition-colors duration-150"
+            >
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-wider text-text-muted font-mono">
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors duration-150 ${
+                      metric.accentIcon
+                        ? "bg-accent"
+                        : "bg-border-strong group-hover:bg-accent"
+                    }`}
+                    aria-hidden="true"
+                  />
+                  {metric.label}
+                </span>
+                <span
+                  className={`p-1 rounded bg-surface-elevated border border-border-subtle transition-colors duration-150 shrink-0 ${
+                    metric.accentIcon
+                      ? "text-accent border-accent-border"
+                      : "text-text-muted group-hover:text-accent group-hover:border-accent-border"
+                  }`}
+                  aria-hidden="true"
+                >
+                  {metric.icon}
+                </span>
+              </div>
+              <div className="text-2xl font-bold tracking-tight text-text-primary font-mono tabular-nums">
+                {metric.value}
+              </div>
+              <div className="text-[11px] text-text-muted mt-1">{metric.subtitle}</div>
+            </Card>
+          ))}
         </section>
       )}
 
