@@ -181,3 +181,28 @@ class JobListResponse(BaseModel):
     total: int
     page: int
     page_size: int
+
+
+class JobSubmissionResponse(BaseModel):
+    """Unified 202 Accepted response for asynchronous domain job submission."""
+
+    job_id: str
+    job_type: str
+    status: JobStatus
+    repository_id: Optional[str] = None
+    progress_percent: float = 0.0
+    current_stage: Optional[str] = None
+    idempotency_key: Optional[str] = None
+    status_url: str
+    job_url: str
+    created_at: datetime
+
+
+class JobTypeInfoResponse(BaseModel):
+    """Metadata describing a registered asynchronous job handler."""
+
+    job_type: str
+    description: str
+    is_idempotent: bool
+    requires_repository: bool
+
