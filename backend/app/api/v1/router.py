@@ -7,6 +7,7 @@ from backend.app.api.v1.endpoints import (
     codebase_health,
     dependencies,
     health,
+    jobs,
     metrics,
     remediation,
     repositories,
@@ -66,5 +67,8 @@ api_router.include_router(remediation.remediation_router)
 # Register Phase 8 CI/CD Automation, Audits, and PR Synthesis endpoints under /api/v1/cicd and /api/cicd
 api_router.include_router(cicd.router, prefix="/v1/cicd", tags=["CI/CD & Audits"])
 api_router.include_router(cicd.router, prefix="/cicd", tags=["CI/CD & Audits"])
+
+# Register CodeSentinel AI 2.0 Persistent Job Management endpoints under /api/v1/jobs
+api_router.include_router(jobs.router, prefix="/v1", tags=["Jobs"])
 
 
