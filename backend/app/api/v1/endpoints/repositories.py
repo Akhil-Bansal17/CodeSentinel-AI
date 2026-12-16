@@ -1,10 +1,12 @@
 """Repository and Ingestion API endpoints for CodeSentinel AI Phase 1."""
 
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.repository import (
     RepositoryCreateRequest,
     RepositoryFileListResponse,
@@ -31,6 +33,29 @@ async def create_and_ingest_repository(
     """Register and deterministically ingest a software repository (public GitHub or local)."""
     service = RepositoryService(db)
     return await service.ingest_repository(request)
+
+
+@router.post(
+    "/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous repository ingestion job",
+)
+def create_and_ingest_repository_async(
+    request: RepositoryCreateRequest,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Validate and queue a persistent repository ingestion job without blocking the request."""
+    payload = request.model_dump(mode="json")
+    payload["mode"] = "ingest"
+    return submit_domain_job(
+        db,
+        job_type="repository.ingest",
+        repository_id=None,
+        payload=payload,
+        idempotency_key=idempotency_key,
+    )
 
 
 @router.get(
@@ -128,6 +153,29 @@ async def reingest_repository(
     service = RepositoryService(db)
     local_path = request.local_path if request else None
     return await service.reingest_repository(repository_id, local_path=local_path)
+
+
+@router.post(
+    "/{repository_id}/reingest/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous repository re-ingestion job",
+)
+def reingest_repository_async(
+    repository_id: str,
+    request: Optional[RepositoryReingestRequest] = None,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Queue a persistent repository re-ingestion job."""
+    local_path = request.local_path if request else None
+    return submit_domain_job(
+        db,
+        job_type="repository.ingest",
+        repository_id=repository_id,
+        payload={"mode": "reingest", "local_path": local_path},
+        idempotency_key=idempotency_key,
+    )
 
 
 @router.delete(
