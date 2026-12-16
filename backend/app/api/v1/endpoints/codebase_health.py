@@ -1,11 +1,13 @@
 """API endpoints for Codebase Health Intelligence (Phase 5)."""
 
 from typing import Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
 from backend.app.core.exceptions import NotFoundError
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.health import (
     CodebaseHealthListResponse,
     CodebaseHealthResponse,
@@ -63,6 +65,28 @@ def get_repository_health(
     service = CodebaseHealthService(db)
     assessment = service.get_or_compute_health(repository_id=repository_id, snapshot_id=snapshot_id)
     return _serialize_assessment(assessment)
+
+
+@repo_health_router.post(
+    "/{repository_id}/health/async",
+    response_model=JobSubmissionResponse,
+    status_code=202,
+    summary="Queue asynchronous codebase health assessment job",
+)
+def compute_repository_health_async(
+    repository_id: str,
+    snapshot_id: Optional[str] = Query(None, description="Optional snapshot ID (defaults to latest completed)"),
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Queue a persistent deterministic codebase health scoring job."""
+    return submit_domain_job(
+        db,
+        job_type="health.assess",
+        repository_id=repository_id,
+        payload={"snapshot_id": snapshot_id},
+        idempotency_key=idempotency_key,
+    )
 
 
 @repo_health_router.get(
