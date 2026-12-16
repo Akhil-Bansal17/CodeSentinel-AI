@@ -186,6 +186,34 @@ class Settings(BaseSettings):
         description="Minimum score threshold for evidence to be considered sufficient",
     )
 
+    # 2.0 Phase 2: Background Worker & Heartbeat Configuration
+    WORKER_ID: Optional[str] = Field(
+        default=None,
+        description="Optional explicit worker identity; auto-generated UUID suffix if unset",
+    )
+    WORKER_POLL_INTERVAL_SECONDS: float = Field(
+        default=2.0,
+        ge=0.1,
+        le=60.0,
+        description="Polling interval in seconds when no queued jobs are available",
+    )
+    WORKER_HEARTBEAT_INTERVAL_SECONDS: float = Field(
+        default=10.0,
+        ge=0.05,
+        le=120.0,
+        description="Heartbeat interval in seconds for active running jobs",
+    )
+    WORKER_STALE_AFTER_SECONDS: int = Field(
+        default=300,
+        ge=10,
+        le=86400,
+        description="Seconds after last heartbeat before a running job is eligible for stale recovery",
+    )
+    WORKER_JOB_TYPES: Optional[str] = Field(
+        default=None,
+        description="Optional comma-separated subset of job types handled by this worker process",
+    )
+
     @field_validator("CORS_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:
@@ -236,6 +264,13 @@ class Settings(BaseSettings):
             except Exception:
                 continue
         return roots
+
+    def get_worker_job_types(self) -> Optional[List[str]]:
+        """Parse optional comma-separated WORKER_JOB_TYPES filter."""
+        if not self.WORKER_JOB_TYPES:
+            return None
+        parsed = [item.strip() for item in self.WORKER_JOB_TYPES.split(",") if item.strip()]
+        return parsed or None
 
     def validate_production_settings(self) -> None:
         """Enforces strict security validation when running in production or staging."""
