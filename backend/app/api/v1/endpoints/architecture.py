@@ -2,11 +2,13 @@
 
 import json
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
 from backend.app.core.exceptions import NotFoundError, ValidationError
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.architecture import (
     ArchitectureGraphResponse,
     ArchitectureRunListResponse,
@@ -109,6 +111,38 @@ async def start_repository_architecture_analysis(
         policy_override=policy_override,
     )
     return _serialize_run(run)
+
+
+@repo_architecture_router.post(
+    "/{repository_id}/architecture/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous architectural dependency and governance analysis job",
+)
+def start_repository_architecture_analysis_async(
+    repository_id: str,
+    payload: Optional[StartArchitecturePayload] = None,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Queue a persistent architectural dependency graph and policy governance job."""
+    policy_override: Optional[Dict[str, Any]] = None
+    if payload and payload.policy_json:
+        try:
+            policy_override = json.loads(payload.policy_json)
+        except Exception as exc:
+            raise ValidationError(f"Invalid policy JSON payload: {exc}")
+
+    return submit_domain_job(
+        db,
+        job_type="architecture.analyze",
+        repository_id=repository_id,
+        payload={
+            "snapshot_id": payload.snapshot_id if payload else None,
+            "policy_override": policy_override,
+        },
+        idempotency_key=idempotency_key,
+    )
 
 
 @repo_architecture_router.get(
