@@ -1,9 +1,11 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
 from backend.app.core.exceptions import NotFoundError
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.analysis import (
     AnalysisFindingListResponse,
     AnalysisFindingResponse,
@@ -43,6 +45,31 @@ async def start_repository_analysis(
         config=config,
     )
     return AnalysisRunResponse.model_validate(run)
+
+
+@repo_analyses_router.post(
+    "/{repository_id}/analyses/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous static analysis job for a repository",
+)
+def start_repository_analysis_async(
+    repository_id: str,
+    request: Optional[AnalysisRunCreateRequest] = None,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Queue a persistent static analysis job without blocking the HTTP request."""
+    return submit_domain_job(
+        db,
+        job_type="analysis.static",
+        repository_id=repository_id,
+        payload={
+            "snapshot_id": request.snapshot_id if request else None,
+            "config": request.config if request else None,
+        },
+        idempotency_key=idempotency_key,
+    )
 
 
 @repo_analyses_router.get(
