@@ -1,22 +1,101 @@
-"""Persistent Job Management API endpoints for CodeSentinel AI 2.0."""
+"""Persistent Job Management API endpoints and shared async submission helpers."""
 
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Body, Depends, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
-from backend.app.models.job import JobStatus
+from backend.app.core.exceptions import NotFoundError
+from backend.app.handlers.registry import default_job_registry
+from backend.app.models.base import RepositorySnapshot
+from backend.app.models.job import Job, JobStatus
 from backend.app.schemas.job import (
     JobCancelRequest,
     JobCreateRequest,
     JobListResponse,
     JobResponse,
     JobStatusResponse,
+    JobSubmissionResponse,
+    JobTypeInfoResponse,
 )
 from backend.app.services.job_service import JobService
 
 router = APIRouter(prefix="/jobs", tags=["Jobs"])
+
+
+def build_job_submission_response(job: Job) -> JobSubmissionResponse:
+    """Serialize a queued persistent Job into the unified async submission envelope."""
+    return JobSubmissionResponse(
+        job_id=job.id,
+        job_type=job.job_type,
+        status=JobStatus(job.status),
+        repository_id=job.repository_id,
+        progress_percent=job.progress_percent,
+        current_stage=job.current_stage,
+        idempotency_key=job.idempotency_key,
+        status_url=f"/api/v1/jobs/{job.id}/status",
+        job_url=f"/api/v1/jobs/{job.id}",
+        created_at=job.created_at,
+    )
+
+
+def submit_domain_job(
+    db: Session,
+    *,
+    job_type: str,
+    repository_id: Optional[str] = None,
+    payload: Optional[Dict[str, Any]] = None,
+    idempotency_key: Optional[str] = None,
+    max_retries: int = 0,
+) -> JobSubmissionResponse:
+    """Validate domain submission parameters, queue persistent job, and return unified response."""
+    clean_payload = dict(payload or {})
+    explicit_snapshot_id = clean_payload.get("snapshot_id")
+    if repository_id and isinstance(explicit_snapshot_id, str) and explicit_snapshot_id.strip():
+        snap = db.scalars(
+            select(RepositorySnapshot).where(
+                RepositorySnapshot.id == explicit_snapshot_id.strip(),
+                RepositorySnapshot.repository_id == repository_id,
+            )
+        ).first()
+        if snap is None:
+            # Verify whether repository itself exists so missing repo raises 404 Repository first
+            from backend.app.models.base import Repository
+
+            if db.scalar(select(Repository.id).where(Repository.id == repository_id)) is None:
+                raise NotFoundError("Repository", repository_id)
+            raise NotFoundError("RepositorySnapshot", explicit_snapshot_id.strip())
+
+    service = JobService(db)
+    job = service.create_job(
+        job_type=job_type,
+        repository_id=repository_id,
+        payload=clean_payload,
+        max_retries=max_retries,
+        is_idempotent=True,
+        idempotency_key=idempotency_key,
+    )
+    return build_job_submission_response(job)
+
+
+@router.get(
+    "/types",
+    response_model=List[JobTypeInfoResponse],
+    summary="List registered asynchronous job types",
+)
+def list_job_types() -> List[JobTypeInfoResponse]:
+    """Retrieve all registered platform job types and their capabilities."""
+    return [
+        JobTypeInfoResponse(
+            job_type=handler.job_type,
+            description=handler.description,
+            is_idempotent=handler.is_idempotent,
+            requires_repository=handler.requires_repository,
+        )
+        for handler in default_job_registry.list_handlers()
+    ]
 
 
 @router.post(
