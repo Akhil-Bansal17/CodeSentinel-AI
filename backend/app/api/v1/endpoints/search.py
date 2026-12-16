@@ -1,13 +1,15 @@
 """API endpoints for Phase 6 Code Search & Repository Q&A."""
 
 from typing import Any, Dict, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
 from backend.app.core.exceptions import NotFoundError, ValidationError
 from backend.app.models.base import CodeChunk, CodeIndexRun, Repository, RepositorySnapshot
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.search import (
     CodeChunkDetailResponse,
     CodeIndexRunResponse,
@@ -119,6 +121,34 @@ async def start_indexing(
         local_path_override=local_override,
     )
     return _serialize_index_run(run)
+
+
+@repo_search_router.post(
+    "/{repository_id}/snapshots/{snapshot_id}/index/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous indexing of a repository snapshot",
+)
+def start_indexing_async(
+    repository_id: str,
+    snapshot_id: str,
+    payload: Optional[StartIndexPayload] = None,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Validate snapshot and queue a persistent code indexing job."""
+    snap = _resolve_snapshot(db, repository_id=repository_id, snapshot_id=snapshot_id)
+    return submit_domain_job(
+        db,
+        job_type="search.index",
+        repository_id=repository_id,
+        payload={
+            "snapshot_id": snap.id,
+            "force_reindex": payload.force_reindex if payload else False,
+            "local_path_override": payload.local_path_override if payload else None,
+        },
+        idempotency_key=idempotency_key,
+    )
 
 
 @repo_search_router.get(
@@ -361,6 +391,32 @@ async def top_level_start_indexing(
         local_path_override=payload.local_path_override,
     )
     return _serialize_index_run(run)
+
+
+@search_router.post(
+    "/index/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous indexing via top-level search endpoint",
+)
+def top_level_start_indexing_async(
+    payload: TopLevelIndexPayload,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Validate snapshot and queue a persistent code indexing job via top-level search router."""
+    snap = _resolve_snapshot(db, repository_id=payload.repository_id, snapshot_id=payload.snapshot_id)
+    return submit_domain_job(
+        db,
+        job_type="search.index",
+        repository_id=payload.repository_id,
+        payload={
+            "snapshot_id": snap.id,
+            "force_reindex": payload.force_reindex,
+            "local_path_override": payload.local_path_override,
+        },
+        idempotency_key=idempotency_key,
+    )
 
 
 @search_router.post(
