@@ -92,6 +92,11 @@ class JobService:
 
         if self.registry is not None:
             handler = self.registry.require(clean_type)
+            if handler.requires_repository and not repository_id:
+                raise EntityValidationError(
+                    f"Job type '{clean_type}' requires a 'repository_id'.",
+                    details={"job_type": clean_type},
+                )
             try:
                 normalized_payload = handler.validate_payload(normalized_payload)
             except EntityValidationError:
@@ -376,6 +381,21 @@ class JobService:
         self.db.commit()
         self.db.refresh(job)
         return job
+
+    def touch_heartbeat(self, job_id: str, worker_id: str) -> bool:
+        """Atomically refresh heartbeat_at without loading or modifying unrelated job state."""
+        now = datetime.now(timezone.utc)
+        res = self.db.execute(
+            update(Job)
+            .where(
+                Job.id == job_id,
+                Job.status == JobStatus.RUNNING.value,
+                Job.worker_id == worker_id,
+            )
+            .values(heartbeat_at=now, updated_at=now)
+        )
+        self.db.commit()
+        return res.rowcount == 1
 
     def is_cancellation_requested(self, job_id: str) -> bool:
         """Check current persistent cancellation flag for a job."""
