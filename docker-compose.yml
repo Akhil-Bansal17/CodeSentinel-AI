@@ -51,6 +51,37 @@ services:
     stop_grace_period: 15s
     restart: unless-stopped
 
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: codesentinel-worker
+    command: ["python", "-m", "backend.app.workers"]
+    environment:
+      - ENVIRONMENT=${ENVIRONMENT:-staging}
+      - DEBUG=${DEBUG:-false}
+      - SECRET_KEY=${SECRET_KEY:-staging-secret-key-codesentinel-min32chars}
+      - CI_WEBHOOK_SECRET=${CI_WEBHOOK_SECRET:-staging-ci-secret-codesentinel}
+      - DATABASE_URL=postgresql+psycopg://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgrespassword}@db:5432/${POSTGRES_DB:-codesentinel}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - LOG_FORMAT=${LOG_FORMAT:-json}
+      - WORKER_POLL_INTERVAL_SECONDS=${WORKER_POLL_INTERVAL_SECONDS:-2.0}
+      - WORKER_HEARTBEAT_INTERVAL_SECONDS=${WORKER_HEARTBEAT_INTERVAL_SECONDS:-10.0}
+      - WORKER_STALE_AFTER_SECONDS=${WORKER_STALE_AFTER_SECONDS:-300}
+    networks:
+      - codesentinel-internal
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c 'from backend.app.core.database import check_database_health; import sys; sys.exit(0 if check_database_health() == \"connected\" else 1)'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+    stop_grace_period: 30s
+    restart: unless-stopped
+
   frontend:
     build:
       context: ./frontend
