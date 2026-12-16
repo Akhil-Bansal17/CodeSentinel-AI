@@ -24,6 +24,7 @@ from backend.app.models.base import (
     RepositorySnapshot,
     VulnerabilityAdvisory,
 )
+from backend.app.models.job import Job, JobStatus, TERMINAL_JOB_STATUSES, VALID_JOB_TRANSITIONS
 
 __all__ = [
     "Base",
@@ -48,4 +49,8 @@ __all__ = [
     "AuditRun",
     "CIAuditRun",
     "PrPreparation",
+    "Job",
+    "JobStatus",
+    "TERMINAL_JOB_STATUSES",
+    "VALID_JOB_TRANSITIONS",
 ]
