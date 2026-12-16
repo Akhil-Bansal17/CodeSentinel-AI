@@ -56,6 +56,7 @@ class JobHandler(ABC):
 
     job_type: str = ""
     is_idempotent: bool = True
+    requires_repository: bool = False
     description: str = ""
 
     def validate_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
