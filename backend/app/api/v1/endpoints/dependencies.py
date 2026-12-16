@@ -1,11 +1,13 @@
 """API endpoints for Phase 3 Dependency Intelligence & Software Composition Analysis."""
 
 from typing import Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
 from backend.app.core.exceptions import NotFoundError
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.dependencies import (
     DependencyRunCreateRequest,
     DependencyRunListResponse,
@@ -45,6 +47,31 @@ async def start_repository_dependency_analysis(
         config=config,
     )
     return DependencyRunResponse.model_validate(run)
+
+
+@repo_dependency_router.post(
+    "/{repository_id}/dependency-analyses/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous dependency analysis (SCA) job",
+)
+def start_repository_dependency_analysis_async(
+    repository_id: str,
+    request: Optional[DependencyRunCreateRequest] = None,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Queue a persistent dependency discovery and SCA matching job."""
+    return submit_domain_job(
+        db,
+        job_type="dependency.scan",
+        repository_id=repository_id,
+        payload={
+            "snapshot_id": request.snapshot_id if request else None,
+            "config": request.config if request else None,
+        },
+        idempotency_key=idempotency_key,
+    )
 
 
 @repo_dependency_router.get(
