@@ -104,6 +104,12 @@ class Repository(Base, TimestampMixin):
         cascade="all, delete-orphan",
         order_by="desc(PrPreparation.created_at)",
     )
+    jobs: Mapped[List["Job"]] = relationship(
+        "Job",
+        back_populates="repository",
+        cascade="all, delete-orphan",
+        order_by="desc(Job.created_at)",
+    )
 
 
 class RepositorySnapshot(Base, TimestampMixin):
@@ -1119,5 +1125,9 @@ class PrPreparation(Base, TimestampMixin):
         Index("ix_pr_preparations_repo_snap", "repository_id", "snapshot_id"),
         Index("ix_pr_preparations_status", "status"),
     )
+
+
+# Ensure Job model is registered on Base.metadata when importing backend.app.models.base
+from backend.app.models.job import Job, JobStatus  # noqa: E402, F401
 
 
