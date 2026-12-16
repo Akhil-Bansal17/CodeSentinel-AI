@@ -9,7 +9,9 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 import uuid
 
 from sqlalchemy.orm import Session
+from sqlalchemy.pool import StaticPool
 
+from backend.app.core.config import settings
 from backend.app.core.database import SessionLocal
 from backend.app.core.logging import logger
 from backend.app.handlers.base import JobCancelledException, JobContext, JobHandler
@@ -19,7 +21,7 @@ from backend.app.services.job_service import JobService
 
 
 class JobWorker:
-    """Claims queued persistent jobs and executes registered handlers safely."""
+    """Claims queued persistent jobs, maintains active heartbeats, and executes handlers safely."""
 
     def __init__(
         self,
@@ -29,12 +31,19 @@ class JobWorker:
         worker_id: Optional[str] = None,
         job_types: Optional[List[str]] = None,
         stale_after_seconds: int = 300,
+        heartbeat_interval_seconds: Optional[float] = None,
     ) -> None:
         self.session_factory = session_factory
         self.registry = registry
         self.worker_id = worker_id or f"worker-{uuid.uuid4().hex[:12]}"
         self.job_types = job_types
         self.stale_after_seconds = stale_after_seconds
+        self.heartbeat_interval_seconds = (
+            settings.WORKER_HEARTBEAT_INTERVAL_SECONDS
+            if heartbeat_interval_seconds is None
+            else heartbeat_interval_seconds
+        )
+        self.heartbeats_sent: int = 0
 
     @contextmanager
     def _session_scope(self) -> Iterator[Session]:
@@ -70,6 +79,45 @@ class JobWorker:
             cancellation_check_callback=lambda: service.is_cancellation_requested(job.id),
         )
 
+    @contextmanager
+    def _heartbeat_guard(self, db: Session, job_id: str) -> Iterator[None]:
+        """Run isolated periodic heartbeat updates on a separate session while handler executes.
+
+        Stops and joins the heartbeat thread strictly before completion/failure finalization
+        begins so heartbeat writes cannot collide with terminal status commits.
+        """
+        interval = self.heartbeat_interval_seconds
+        bind = db.get_bind()
+        is_single_conn_pool = bind is not None and isinstance(bind.pool, StaticPool)
+
+        if interval is None or interval <= 0 or is_single_conn_pool:
+            yield
+            return
+
+        stop_event = threading.Event()
+
+        def _beat_loop() -> None:
+            while not stop_event.wait(timeout=interval):
+                try:
+                    with self._session_scope() as hb_db:
+                        hb_svc = JobService(hb_db, registry=None)
+                        if hb_svc.touch_heartbeat(job_id, self.worker_id):
+                            self.heartbeats_sent += 1
+                except Exception as exc:
+                    logger.debug("Heartbeat update skipped for job [%s]: %s", job_id, exc)
+
+        thread = threading.Thread(
+            target=_beat_loop,
+            name=f"job-heartbeat-{job_id[:8]}",
+            daemon=True,
+        )
+        thread.start()
+        try:
+            yield
+        finally:
+            stop_event.set()
+            thread.join(timeout=max(interval * 2.0, 2.0))
+
     def _prepare_job(
         self,
         db: Session,
@@ -99,12 +147,29 @@ class JobWorker:
 
         return job, handler, self._build_context(db, service, job)
 
-    def _finalize_success(self, db: Session, service: JobService, job_id: str, result: Any) -> Job:
+    def _finalize_success(
+        self,
+        db: Session,
+        service: JobService,
+        job_id: str,
+        job_type: str,
+        started_monotonic: float,
+        result: Any,
+    ) -> Job:
         """Record completion cleanly unless cancellation was requested mid-flight."""
+        duration_s = round(time.monotonic() - started_monotonic, 3)
         if service.is_cancellation_requested(job_id):
             cancelled = service.finalize_cancellation(
                 job_id,
                 reason="Cancellation requested before completion commit.",
+            )
+            logger.info(
+                "Worker [%s] job=%s type=%s duration=%.3fs outcome=%s",
+                self.worker_id,
+                job_id,
+                job_type,
+                duration_s,
+                cancelled.status,
             )
             return self._detach_result(db, cancelled)
 
@@ -112,6 +177,14 @@ class JobWorker:
             result = {"output": result}
 
         succeeded = service.mark_succeeded(job_id, result_json=result)
+        logger.info(
+            "Worker [%s] job=%s type=%s duration=%.3fs outcome=%s",
+            self.worker_id,
+            job_id,
+            job_type,
+            duration_s,
+            succeeded.status,
+        )
         return self._detach_result(db, succeeded)
 
     def _finalize_exception(
@@ -120,14 +193,25 @@ class JobWorker:
         service: JobService,
         job_id: str,
         job_type: str,
+        started_monotonic: float,
         exc: Exception,
     ) -> Job:
         """Roll back dirty handler DB work and transition job cleanly on cancellation or failure."""
         db.rollback()
+        duration_s = round(time.monotonic() - started_monotonic, 3)
+
         if isinstance(exc, JobCancelledException):
             cancelled = service.finalize_cancellation(
                 job_id,
                 reason=str(exc) or "Job cancelled during execution.",
+            )
+            logger.info(
+                "Worker [%s] job=%s type=%s duration=%.3fs outcome=%s",
+                self.worker_id,
+                job_id,
+                job_type,
+                duration_s,
+                cancelled.status,
             )
             return self._detach_result(db, cancelled)
 
@@ -137,6 +221,15 @@ class JobWorker:
             exc,
             error_code="HANDLER_EXECUTION_ERROR",
             allow_retry=True,
+        )
+        outcome = "requeued" if failed.status == "queued" else failed.status
+        logger.info(
+            "Worker [%s] job=%s type=%s duration=%.3fs outcome=%s",
+            self.worker_id,
+            job_id,
+            job_type,
+            duration_s,
+            outcome,
         )
         return self._detach_result(db, failed)
 
@@ -149,13 +242,15 @@ class JobWorker:
                 return job
 
             job_id, job_type = job.id, job.job_type
+            started = time.monotonic()
             try:
-                raw_result = handler.execute(context)
-                result = asyncio.run(raw_result) if inspect.isawaitable(raw_result) else raw_result
+                with self._heartbeat_guard(db, job_id):
+                    raw_result = handler.execute(context)
+                    result = asyncio.run(raw_result) if inspect.isawaitable(raw_result) else raw_result
             except Exception as exc:
-                return self._finalize_exception(db, service, job_id, job_type, exc)
+                return self._finalize_exception(db, service, job_id, job_type, started, exc)
 
-            return self._finalize_success(db, service, job_id, result)
+            return self._finalize_success(db, service, job_id, job_type, started, result)
 
     async def arun_once(self) -> Optional[Job]:
         """Claim and execute at most one eligible queued job within an async event loop."""
@@ -166,13 +261,15 @@ class JobWorker:
                 return job
 
             job_id, job_type = job.id, job.job_type
+            started = time.monotonic()
             try:
-                raw_result = handler.execute(context)
-                result = await raw_result if inspect.isawaitable(raw_result) else raw_result
+                with self._heartbeat_guard(db, job_id):
+                    raw_result = handler.execute(context)
+                    result = await raw_result if inspect.isawaitable(raw_result) else raw_result
             except Exception as exc:
-                return self._finalize_exception(db, service, job_id, job_type, exc)
+                return self._finalize_exception(db, service, job_id, job_type, started, exc)
 
-            return self._finalize_success(db, service, job_id, result)
+            return self._finalize_success(db, service, job_id, job_type, started, result)
 
     def run_pending(self, *, max_jobs: int = 100) -> List[Job]:
         """Execute up to max_jobs queued jobs sequentially until queue is drained."""
@@ -194,7 +291,9 @@ class JobWorker:
     ) -> int:
         """Poll for queued jobs until stopped or max_iterations is reached."""
         if recover_on_start:
-            self.recover_interrupted_jobs()
+            recovery_counts = self.recover_interrupted_jobs()
+            if any(recovery_counts.values()):
+                logger.info("Worker [%s] stale recovery summary: %s", self.worker_id, recovery_counts)
 
         iterations = 0
         executed_count = 0
