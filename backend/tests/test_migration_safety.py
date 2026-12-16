@@ -30,7 +30,7 @@ def test_verify_single_migration_head_passes():
     heads = verify_single_migration_head()
     assert isinstance(heads, list)
     assert len(heads) == 1
-    assert heads[0] == "0009_phase8"
+    assert heads[0] == "0010_2_0_phase1"
 
 
 def test_verify_single_migration_head_fails_on_multiple_heads():
@@ -69,4 +69,4 @@ def test_run_migration_safety_check_report():
     assert report.sql_generation_verified is True
     assert report.sql_output_bytes > 0
     assert len(report.errors) == 0
-    assert report.head_revisions == ["0009_phase8"]
+    assert report.head_revisions == ["0010_2_0_phase1"]
