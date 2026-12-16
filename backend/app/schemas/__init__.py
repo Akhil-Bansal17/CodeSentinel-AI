@@ -74,6 +74,8 @@ from .job import (
     JobListResponse,
     JobResponse,
     JobStatusResponse,
+    JobSubmissionResponse,
+    JobTypeInfoResponse,
 )
 
 __all__ = [
@@ -136,4 +138,6 @@ __all__ = [
     "JobResponse",
     "JobStatusResponse",
     "JobListResponse",
+    "JobSubmissionResponse",
+    "JobTypeInfoResponse",
 ]
