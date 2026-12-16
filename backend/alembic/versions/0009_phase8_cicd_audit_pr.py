@@ -52,7 +52,7 @@ def upgrade() -> None:
         sa.Column("workflow_name", sa.String(length=128), nullable=True),
         sa.Column("status", sa.String(length=32), nullable=False, server_default="SUCCESS"),
         sa.Column("payload_json", sa.JSON(), nullable=False),
-        sa.Column("signature_verified", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("signature_verified", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
         sa.Column("updated_at", sa.DateTime(timezone=True), nullable=False),
     )
