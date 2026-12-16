@@ -68,6 +68,14 @@ from .cicd import (
     WorkflowGenerateResponse,
 )
 
+from .job import (
+    JobCancelRequest,
+    JobCreateRequest,
+    JobListResponse,
+    JobResponse,
+    JobStatusResponse,
+)
+
 __all__ = [
     "ErrorDetail",
     "ErrorResponse",
@@ -123,4 +131,9 @@ __all__ = [
     "CIIngestResponse",
     "PrPrepareRequest",
     "PrPrepareResponse",
+    "JobCreateRequest",
+    "JobCancelRequest",
+    "JobResponse",
+    "JobStatusResponse",
+    "JobListResponse",
 ]
