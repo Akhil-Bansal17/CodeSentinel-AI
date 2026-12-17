@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import { AppShell } from "./components/layout/AppShell";
 import { OverviewPage } from "./pages/OverviewPage";
 import { RepositoriesPage } from "./pages/RepositoriesPage";
@@ -9,18 +9,36 @@ import { CodeSearchPage } from "./pages/CodeSearchPage";
 import { AIAssistantPage } from "./pages/AIAssistantPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { AddRepositoryModal } from "./components/repository/AddRepositoryModal";
+import { RepositoryDetailTab } from "./components/repository/RepositoryDetailView";
+import { GlobalJobsDrawer } from "./components/jobs/GlobalJobsDrawer";
 import { useHealth } from "./hooks/useHealth";
 import { NavigationTab } from "./types/navigation";
 import { Repository } from "./types/api";
+import { JobResultNavigationTarget } from "./types/job";
 import { RepositoryProvider, useRepositoryContext } from "./context/RepositoryContext";
+import { JobProvider } from "./context/JobContext";
 
 const AppContent: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<NavigationTab>("overview");
   const [isAddModalOpen, setIsAddModalOpen] = useState<boolean>(false);
   const [selectedProposalId, setSelectedProposalId] = useState<string | null>(null);
+  const [detailSubTab, setDetailSubTab] = useState<RepositoryDetailTab>("overview");
   const healthState = useHealth(20000);
 
-  const { selectedRepoId, setSelectedRepoId, refetchRepositories } = useRepositoryContext();
+  const {
+    repositories,
+    selectedRepoId,
+    setSelectedRepoId,
+    refetchRepositories,
+  } = useRepositoryContext();
+
+  const repositoryNamesById = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const repo of repositories) {
+      map[repo.id] = repo.name;
+    }
+    return map;
+  }, [repositories]);
 
   const handleRepositoryCreated = (newRepo: Repository) => {
     setSelectedRepoId(newRepo.id);
@@ -30,8 +48,33 @@ const AppContent: React.FC = () => {
 
   const handleViewRepository = (repo: Repository) => {
     setSelectedRepoId(repo.id);
+    setDetailSubTab("overview");
     setCurrentTab("repositories");
   };
+
+  const handleAsyncRepositoryCreated = useCallback(
+    (repoId: string) => {
+      setSelectedRepoId(repoId);
+      refetchRepositories();
+    },
+    [setSelectedRepoId, refetchRepositories]
+  );
+
+  const handleNavigateToJobResult = useCallback(
+    (target: JobResultNavigationTarget) => {
+      if (target.repositoryId) {
+        setSelectedRepoId(target.repositoryId);
+      }
+      if (target.proposalId) {
+        setSelectedProposalId(target.proposalId);
+      }
+      if (target.detailSubTab) {
+        setDetailSubTab(target.detailSubTab);
+      }
+      setCurrentTab(target.tab);
+    },
+    [setSelectedRepoId]
+  );
 
   const renderActivePage = () => {
     switch (currentTab) {
@@ -48,6 +91,7 @@ const AppContent: React.FC = () => {
           <RepositoriesPage
             onAnalyzeClick={() => setIsAddModalOpen(true)}
             selectedRepoId={selectedRepoId}
+            initialDetailTab={detailSubTab}
             onClearSelectedRepo={() => setSelectedRepoId(null)}
           />
         );
@@ -80,7 +124,10 @@ const AppContent: React.FC = () => {
   };
 
   return (
-    <>
+    <JobProvider
+      onNavigateToResult={handleNavigateToJobResult}
+      onRepositoryCreated={handleAsyncRepositoryCreated}
+    >
       <AppShell
         currentTab={currentTab}
         onSelectTab={(tab) => {
@@ -88,18 +135,22 @@ const AppContent: React.FC = () => {
         }}
         onAnalyzeClick={() => setIsAddModalOpen(true)}
         healthState={healthState}
-        onViewRepositoryDetail={() => setCurrentTab("repositories")}
+        onViewRepositoryDetail={() => {
+          setDetailSubTab("overview");
+          setCurrentTab("repositories");
+        }}
       >
         {renderActivePage()}
       </AppShell>
 
-      {/* Add Repository Modal */}
       <AddRepositoryModal
         isOpen={isAddModalOpen}
         onClose={() => setIsAddModalOpen(false)}
         onSuccess={handleRepositoryCreated}
       />
-    </>
+
+      <GlobalJobsDrawer repositoryNamesById={repositoryNamesById} />
+    </JobProvider>
   );
 };
 
