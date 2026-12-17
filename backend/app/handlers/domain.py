@@ -8,13 +8,21 @@ from sqlalchemy.orm import Session
 
 from backend.app.core.exceptions import EntityValidationError, NotFoundError
 from backend.app.handlers.base import JobContext, JobHandler
-from backend.app.models.base import Repository, RepositorySnapshot
+from backend.app.models.base import (
+    AnalysisFinding,
+    DependencyVulnerability,
+    Repository,
+    RepositorySnapshot,
+)
 from backend.app.models.job import Job
+from backend.app.schemas.remediation import RemediationProposalCreateRequest
 from backend.app.schemas.repository import RepositoryCreateRequest, RepositorySourceType
 from backend.app.services.analysis.analysis_service import AnalysisService
 from backend.app.services.architecture.architecture_service import ArchitectureService
+from backend.app.services.audit.runner import AuditRunner
 from backend.app.services.dependencies.discovery_service import DependencyDiscoveryService
 from backend.app.services.health.health_service import CodebaseHealthService
+from backend.app.services.remediation.service import default_remediation_service
 from backend.app.services.repository_service import RepositoryService
 from backend.app.services.search.indexing_service import CodeIndexingService
 
@@ -436,4 +444,178 @@ class HealthAssessJobHandler(JobHandler):
             "status": assessment.status,
             "overall_score": assessment.overall_score,
             "scoring_version": assessment.scoring_version,
+        }
+
+
+class RemediationProposalJobHandler(JobHandler):
+    """Handler for synthesizing and validating non-destructive remediation proposals."""
+
+    job_type = "remediation.propose"
+    is_idempotent = False
+    requires_repository = True
+    description = "Synthesize and validate a reviewable patch proposal for a persisted finding without applying it."
+
+    def validate_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        clean = super().validate_payload(payload)
+        finding_id = _validate_optional_str(clean.get("finding_id"), "finding_id", max_length=36)
+        if not finding_id:
+            raise ValueError("Payload field 'finding_id' is required.")
+        return {
+            "finding_id": finding_id,
+            "snapshot_id": _validate_optional_str(clean.get("snapshot_id"), "snapshot_id", max_length=36),
+            "override_strategy_id": _validate_optional_str(
+                clean.get("override_strategy_id"),
+                "override_strategy_id",
+                max_length=128,
+            ),
+            "notes": _validate_optional_str(clean.get("notes"), "notes", max_length=500),
+        }
+
+    async def execute(self, context: JobContext) -> Optional[Dict[str, Any]]:
+        if not context.repository_id:
+            raise EntityValidationError("repository_id is required for remediation proposal jobs.")
+
+        context.check_cancelled()
+        context.update_progress(10.0, stage="validating_finding_ownership")
+
+        repo = context.db.scalar(select(Repository).where(Repository.id == context.repository_id))
+        if not repo:
+            raise NotFoundError("Repository", context.repository_id)
+
+        finding_id = context.payload["finding_id"]
+        finding = context.db.scalar(
+            select(AnalysisFinding).where(
+                AnalysisFinding.id == finding_id,
+                AnalysisFinding.repository_id == context.repository_id,
+            )
+        )
+        if not finding:
+            finding = context.db.scalar(
+                select(DependencyVulnerability).where(
+                    DependencyVulnerability.id == finding_id,
+                    DependencyVulnerability.repository_id == context.repository_id,
+                )
+            )
+        if not finding:
+            raise NotFoundError(
+                "Finding",
+                finding_id,
+                details={"repository_id": context.repository_id},
+            )
+
+        requested_snapshot_id = context.payload.get("snapshot_id")
+        if requested_snapshot_id:
+            _resolve_snapshot_for_job(
+                context.db,
+                repository_id=context.repository_id,
+                snapshot_id=requested_snapshot_id,
+            )
+
+        context.update_progress(35.0, stage="synthesizing_and_validating_patch")
+        req = RemediationProposalCreateRequest(
+            repository_id=context.repository_id,
+            finding_id=finding_id,
+            snapshot_id=requested_snapshot_id,
+            override_strategy_id=context.payload.get("override_strategy_id"),
+            notes=context.payload.get("notes"),
+        )
+        proposal = await default_remediation_service.create_proposal(
+            db=context.db,
+            req=req,
+            user_id="worker",
+        )
+
+        context.update_progress(90.0, stage="recording_validation_results")
+        context.check_cancelled("Remediation proposal job was cancelled before completion.")
+
+        validations = list(proposal.validations or [])
+        failed_checks = [
+            {
+                "check_id": v.check_id,
+                "check_name": v.check_name,
+                "diagnostic": v.diagnostic_message or v.explanation,
+            }
+            for v in validations
+            if v.status == "FAILED"
+        ]
+        validation_passed = proposal.status == "VALIDATED" and len(failed_checks) == 0
+
+        return {
+            "proposal_id": proposal.id,
+            "repository_id": proposal.repository_id,
+            "snapshot_id": proposal.snapshot_id,
+            "finding_id": proposal.finding_id,
+            "finding_type": proposal.finding_type,
+            "remediation_rule_id": proposal.remediation_rule_id,
+            "file_path": proposal.file_path,
+            "status": proposal.status,
+            "proposal_status": proposal.status,
+            "validation_passed": validation_passed,
+            "partial_failure": not validation_passed,
+            "failed_checks": failed_checks,
+            "checks_total": len(validations),
+            "applied": False,
+            "requires_human_approval": True,
+        }
+
+
+class CiCdAuditJobHandler(JobHandler):
+    """Handler for multi-pillar CI/CD security audit execution and SARIF/Markdown synthesis."""
+
+    job_type = "cicd.audit"
+    is_idempotent = True
+    requires_repository = True
+    description = "Execute multi-pillar audit checks and generate persisted SARIF and Markdown reports."
+
+    def validate_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        clean = super().validate_payload(payload)
+        return {
+            "snapshot_id": _validate_optional_str(clean.get("snapshot_id"), "snapshot_id", max_length=36),
+        }
+
+    def execute(self, context: JobContext) -> Optional[Dict[str, Any]]:
+        if not context.repository_id:
+            raise EntityValidationError("repository_id is required for CI/CD audit jobs.")
+
+        context.check_cancelled()
+        context.update_progress(10.0, stage="resolving_snapshot")
+        snap = _resolve_snapshot_for_job(
+            context.db,
+            repository_id=context.repository_id,
+            snapshot_id=context.payload.get("snapshot_id"),
+        )
+
+        context.update_progress(35.0, stage="executing_audit_pillars")
+        audit_resp = AuditRunner.execute_audit(
+            context.db,
+            repository_id=context.repository_id,
+            snapshot_id=snap.id,
+        )
+
+        context.update_progress(90.0, stage="preserving_audit_reports")
+        context.check_cancelled("CI/CD audit job was cancelled before completion.")
+
+        partial_failure = bool(
+            audit_resp.summary.error > 0
+            or audit_resp.summary.skipped > 0
+            or audit_resp.summary.unsupported > 0
+        )
+
+        return {
+            "audit_id": audit_resp.id,
+            "repository_id": audit_resp.repository_id,
+            "snapshot_id": audit_resp.snapshot_id,
+            "status": audit_resp.status,
+            "overall_status": audit_resp.overall_status,
+            "total_checks": audit_resp.summary.total_checks,
+            "passed_checks": audit_resp.summary.passed,
+            "failed_checks": audit_resp.summary.failed,
+            "warning_checks": audit_resp.summary.warning,
+            "skipped_checks": audit_resp.summary.skipped,
+            "error_checks": audit_resp.summary.error,
+            "total_findings": audit_resp.summary.total_findings,
+            "findings_by_severity": dict(audit_resp.summary.findings_by_severity or {}),
+            "partial_failure": partial_failure,
+            "has_sarif": bool(audit_resp.sarif_json),
+            "has_markdown": bool(audit_resp.markdown_report),
         }
