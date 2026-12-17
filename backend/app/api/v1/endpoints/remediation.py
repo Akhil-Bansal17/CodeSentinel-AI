@@ -1,12 +1,20 @@
 """API endpoints for Phase 7 Automated Remediation & Safe Code Patch Synthesis."""
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
 from backend.app.core.exceptions import NotFoundError, ValidationError
-from backend.app.models.base import RemediationProposal
+from backend.app.models.base import (
+    AnalysisFinding,
+    DependencyVulnerability,
+    RemediationProposal,
+    Repository,
+)
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.remediation import (
     RemediationApplyRequest,
     RemediationApplyResponse,
@@ -117,6 +125,55 @@ async def create_proposal(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Proposal creation failed: {e}")
+
+
+@remediation_router.post(
+    "/proposals/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous patch proposal synthesis and validation job",
+)
+def create_proposal_async(
+    payload: RemediationProposalCreateRequest,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Validate finding ownership and queue a remediation.propose job without applying code changes."""
+    if db.scalar(select(Repository.id).where(Repository.id == payload.repository_id)) is None:
+        raise NotFoundError("Repository", payload.repository_id)
+
+    finding = db.scalar(
+        select(AnalysisFinding).where(
+            AnalysisFinding.id == payload.finding_id,
+            AnalysisFinding.repository_id == payload.repository_id,
+        )
+    )
+    if finding is None:
+        finding = db.scalar(
+            select(DependencyVulnerability).where(
+                DependencyVulnerability.id == payload.finding_id,
+                DependencyVulnerability.repository_id == payload.repository_id,
+            )
+        )
+    if finding is None:
+        raise NotFoundError(
+            "Finding",
+            payload.finding_id,
+            details={"repository_id": payload.repository_id},
+        )
+
+    return submit_domain_job(
+        db,
+        job_type="remediation.propose",
+        repository_id=payload.repository_id,
+        payload={
+            "finding_id": payload.finding_id,
+            "snapshot_id": payload.snapshot_id,
+            "override_strategy_id": payload.override_strategy_id,
+            "notes": payload.notes,
+        },
+        idempotency_key=idempotency_key,
+    )
 
 
 @remediation_router.get(
