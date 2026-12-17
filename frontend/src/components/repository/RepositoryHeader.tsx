@@ -17,6 +17,9 @@ import { StatusBadge } from "../common/StatusBadge";
 import { Button } from "../common/Button";
 import { Repository } from "../../types/api";
 import { repositoryService } from "../../services/repositoryService";
+import { jobService } from "../../services/jobService";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
+import { JobInlineTracker } from "../jobs/JobInlineTracker";
 
 export interface RepositoryHeaderProps {
   repository: Repository;
@@ -31,11 +34,33 @@ export const RepositoryHeader: React.FC<RepositoryHeaderProps> = ({
   onRepositoryUpdated,
   onRepositoryDeleted,
 }) => {
+  const jobContext = useOptionalJobContext();
   const [isReingesting, setIsReingesting] = useState(false);
+  const [isQueueingReingest, setIsQueueingReingest] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHandledCompletionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["repository.ingest"] || 0
+  );
+
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["repository.ingest"] || 0;
+    if (version > lastHandledCompletionRef.current) {
+      lastHandledCompletionRef.current = version;
+      repositoryService
+        .getRepository(repository.id)
+        .then((updated) => onRepositoryUpdated(updated))
+        .catch(() => {});
+    }
+  }, [
+    jobContext?.lastCompletionVersionByType,
+    repository.id,
+    onRepositoryUpdated,
+  ]);
+
+  const activeReingestJob = jobContext?.getLatestJobFor("repository.ingest", repository.id) || null;
 
   useEffect(() => {
     return () => {
@@ -94,6 +119,23 @@ export const RepositoryHeader: React.FC<RepositoryHeaderProps> = ({
     }
   };
 
+  const handleQueueReingest = async () => {
+    if (repository.source_type === "local") {
+      setActionError("To re-ingest a local repository, please connect it again with its directory path.");
+      return;
+    }
+    setIsQueueingReingest(true);
+    setActionError(null);
+    try {
+      const submission = await jobService.submitRepositoryReingest(repository.id);
+      jobContext?.trackSubmission(submission, { mode: "reingest" });
+    } catch (err: unknown) {
+      setActionError(err instanceof Error ? err.message : "Failed to queue repository re-ingestion.");
+    } finally {
+      setIsQueueingReingest(false);
+    }
+  };
+
   const handleDelete = async () => {
     if (!window.confirm(`Are you sure you want to remove '${repository.name}' from CodeSentinel AI?`)) {
       return;
@@ -126,16 +168,30 @@ export const RepositoryHeader: React.FC<RepositoryHeaderProps> = ({
 
         <div className="flex items-center gap-2">
           {repository.source_type === "github" && (
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={handleReingest}
-              disabled={isReingesting || repository.status === "processing"}
-              leftIcon={<RotateCw className={`w-3.5 h-3.5 ${isReingesting ? "animate-spin" : ""}`} />}
-            >
-              {isReingesting ? "Re-ingesting..." : "Re-ingest"}
-            </Button>
+            <>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={handleReingest}
+                disabled={isReingesting || repository.status === "processing"}
+                leftIcon={<RotateCw className={`w-3.5 h-3.5 ${isReingesting ? "animate-spin" : ""}`} />}
+              >
+                {isReingesting ? "Re-ingesting..." : "Re-ingest"}
+              </Button>
+              {jobContext && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={handleQueueReingest}
+                  disabled={isQueueingReingest || isReingesting}
+                  isLoading={isQueueingReingest}
+                >
+                  Queue Re-ingest
+                </Button>
+              )}
+            </>
           )}
 
           <Button
@@ -165,6 +221,16 @@ export const RepositoryHeader: React.FC<RepositoryHeaderProps> = ({
             Dismiss
           </button>
         </div>
+      )}
+
+      {activeReingestJob && (
+        <JobInlineTracker
+          job={activeReingestJob}
+          isCancelling={Boolean(jobContext?.cancellingIds[activeReingestJob.id])}
+          onCancel={(id) => jobContext?.requestCancellation(id)}
+          onRetry={(j) => jobContext?.retrySafeJob(j)}
+          onOpenResult={(j) => jobContext?.navigateToJobResult(j)}
+        />
       )}
 
       {/* Identity & Metadata Header */}
