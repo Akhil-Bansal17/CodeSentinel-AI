@@ -4,8 +4,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from sqlalchemy.orm import Session
 
+from backend.app.api.v1.endpoints.jobs import submit_domain_job
 from backend.app.core.database import get_db
 from backend.app.models.base import AuditRun, CIAuditRun, PrPreparation, Repository, RepositorySnapshot
+from backend.app.schemas.job import JobSubmissionResponse
 from backend.app.schemas.cicd import (
     AuditRunCreateRequest,
     AuditRunListResponse,
@@ -73,6 +75,27 @@ def run_audit(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Audit execution failed: {str(e)}")
+
+
+@router.post(
+    "/audits/run/async",
+    response_model=JobSubmissionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Queue asynchronous multi-pillar codebase audit job",
+)
+def run_audit_async(
+    request: AuditRunCreateRequest,
+    idempotency_key: Optional[str] = Header(default=None, alias="Idempotency-Key"),
+    db: Session = Depends(get_db),
+) -> JobSubmissionResponse:
+    """Validate repository/snapshot and queue a persistent cicd.audit job."""
+    return submit_domain_job(
+        db,
+        job_type="cicd.audit",
+        repository_id=request.repository_id,
+        payload={"snapshot_id": request.snapshot_id},
+        idempotency_key=idempotency_key,
+    )
 
 
 @router.get("/audits", response_model=AuditRunListResponse, summary="List audit runs for a repository")
