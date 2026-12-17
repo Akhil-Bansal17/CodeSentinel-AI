@@ -1,9 +1,10 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   AlertTriangle,
   Boxes,
   CheckCircle2,
   ChevronDown,
+  Clock,
   Layers,
   Network,
   Play,
@@ -26,12 +27,15 @@ import {
   listViolations,
   startArchitectureRun,
 } from "../../services/architectureService";
+import { jobService } from "../../services/jobService";
 import { LoadingSpinner } from "../common/LoadingSpinner";
 import { EmptyState } from "../common/EmptyState";
 import { Button } from "../common/Button";
 import { ArchitectureSummaryCards } from "./ArchitectureSummaryCards";
 import { ModuleExplorerTable } from "./ModuleExplorerTable";
 import { ArchitectureViolationsTable } from "./ArchitectureViolationsTable";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
+import { JobInlineTracker } from "../jobs/JobInlineTracker";
 
 interface ArchitectureViewProps {
   repository: Repository;
@@ -45,7 +49,9 @@ export const ArchitectureView: React.FC<ArchitectureViewProps> = ({ repository }
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [isLoadingRuns, setIsLoadingRuns] = useState<boolean>(true);
   const [isStartingRun, setIsStartingRun] = useState<boolean>(false);
+  const [isQueueingJob, setIsQueueingJob] = useState<boolean>(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const jobContext = useOptionalJobContext();
 
   // Active sub-tab state
   const [activeTab, setActiveTab] = useState<"modules" | "violations" | "cycles" | "policy">("modules");
@@ -115,6 +121,38 @@ export const ArchitectureView: React.FC<ArchitectureViewProps> = ({ repository }
       setIsStartingRun(false);
     }
   };
+
+  const lastArchVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["architecture.analyze"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["architecture.analyze"] || 0;
+    if (version > lastArchVersionRef.current) {
+      lastArchVersionRef.current = version;
+      fetchRuns();
+    }
+  }, [jobContext?.lastCompletionVersionByType, fetchRuns]);
+
+  const handleQueueJob = async () => {
+    if (!snapshot || !jobContext) return;
+    setIsQueueingJob(true);
+    setRunError(null);
+    try {
+      const submission = await jobService.submitArchitectureAnalysis(repository.id, {
+        snapshot_id: snapshot.id,
+      });
+      jobContext.trackSubmission(submission, { snapshot_id: snapshot.id });
+    } catch (err: unknown) {
+      setRunError(
+        err instanceof Error ? err.message : "Failed to queue architecture analysis job."
+      );
+    } finally {
+      setIsQueueingJob(false);
+    }
+  };
+
+  const trackedJob =
+    jobContext?.getLatestJobFor("architecture.analyze", repository.id) || null;
 
   // 3. Load modules when activeTab is "modules" or run changes
   const fetchModules = useCallback(async () => {
@@ -274,8 +312,35 @@ export const ArchitectureView: React.FC<ArchitectureViewProps> = ({ repository }
           >
             {isStartingRun ? "Analyzing Architecture..." : "Run Architecture Analysis"}
           </Button>
+          {jobContext && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleQueueJob}
+              disabled={isQueueingJob || !snapshot || snapshot.status !== "completed"}
+              leftIcon={<Clock className="w-3.5 h-3.5" />}
+            >
+              {isQueueingJob ? "Queueing..." : "Queue Job"}
+            </Button>
+          )}
         </div>
       </div>
+
+      {trackedJob && (
+        <JobInlineTracker
+          job={trackedJob}
+          title="Architecture Analysis Job"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onRetry={(job) => {
+            void jobContext?.retrySafeJob(job);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
+      )}
 
       {runError && (
         <div className="p-3 bg-rose-500/10 border border-rose-500/30 rounded-lg text-xs text-rose-400 flex items-center gap-2 shadow-xs">
