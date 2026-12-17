@@ -15,6 +15,7 @@ import {
   Check,
   RotateCcw,
   BookOpen,
+  Clock,
 } from "lucide-react";
 import {
   CodeChunkDetail,
@@ -27,9 +28,12 @@ import {
 } from "../types/api";
 import { repositoryService } from "../services/repositoryService";
 import { searchService } from "../services/searchService";
+import { jobService } from "../services/jobService";
 import { ChunkDetailModal } from "../components/search/ChunkDetailModal";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { RepositoryContext } from "../context/RepositoryContext";
+import { useOptionalJobContext } from "../hooks/useJobContext";
+import { JobInlineTracker } from "../components/jobs/JobInlineTracker";
 
 interface CodeSearchPageProps {
   initialRepoId?: string | null;
@@ -61,9 +65,11 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
   const [indexStatus, setIndexStatus] = useState<CodeIndexRun | null>(null);
   const [capabilities, setCapabilities] = useState<SearchCapabilities | null>(null);
   const [isIndexing, setIsIndexing] = useState<boolean>(false);
+  const [isQueueingIndex, setIsQueueingIndex] = useState<boolean>(false);
   const [isSearching, setIsSearching] = useState<boolean>(false);
   const [searchResponse, setSearchResponse] = useState<CodeSearchResponse | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const jobContext = useOptionalJobContext();
 
   const [inspectingChunk, setInspectingChunk] = useState<CodeChunkDetail | null>(null);
   const [isLoadingChunk, setIsLoadingChunk] = useState<boolean>(false);
@@ -169,6 +175,45 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
   useEffect(() => {
     fetchIndexData();
   }, [fetchIndexData]);
+
+  const lastIndexVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["search.index"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["search.index"] || 0;
+    if (version > lastIndexVersionRef.current) {
+      lastIndexVersionRef.current = version;
+      fetchIndexData();
+    }
+  }, [jobContext?.lastCompletionVersionByType, fetchIndexData]);
+
+  const handleQueueIndexJob = async () => {
+    if (!selectedRepoId || !currentSnapshot?.id || !jobContext) return;
+    setIsQueueingIndex(true);
+    setErrorMessage(null);
+    try {
+      const submission = await jobService.submitSearchIndex(
+        selectedRepoId,
+        currentSnapshot.id,
+        { force_reindex: true }
+      );
+      jobContext.trackSubmission(submission, {
+        snapshot_id: currentSnapshot.id,
+        force_reindex: true,
+      });
+    } catch (err: unknown) {
+      setErrorMessage(
+        "Failed to queue indexing job: " + (err instanceof Error ? err.message : String(err))
+      );
+    } finally {
+      setIsQueueingIndex(false);
+    }
+  };
+
+  const trackedIndexJob =
+    jobContext?.getLatestJobFor("search.index", selectedRepoId || null) || null;
+  const isBackgroundIndexingActive =
+    trackedIndexJob?.status === "queued" || trackedIndexJob?.status === "running";
 
   // Handle repository selection change
   const handleRepoChange = (newRepoId: string) => {
@@ -376,8 +421,49 @@ export const CodeSearchPage: React.FC<CodeSearchPageProps> = ({ initialRepoId })
             <RefreshCw className={`w-3.5 h-3.5 ${isIndexing ? "animate-spin" : ""}`} />
             <span>{isIndexing ? "Indexing..." : "Reindex Snapshot"}</span>
           </button>
+
+          {jobContext && (
+            <button
+              type="button"
+              onClick={handleQueueIndexJob}
+              disabled={isQueueingIndex || !currentSnapshot?.id}
+              className="px-3 py-1.5 text-xs font-medium rounded-lg bg-surface-elevated hover:bg-surface-hover text-text-primary border border-border-default hover:border-border-strong flex items-center gap-1.5 disabled:opacity-50 transition-all shadow-sm focus:outline-none focus:ring-1 focus:ring-accent"
+            >
+              <Clock className="w-3.5 h-3.5 text-accent" />
+              <span>{isQueueingIndex ? "Queueing..." : "Queue Indexing"}</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {trackedIndexJob && (
+        <JobInlineTracker
+          job={trackedIndexJob}
+          title="Code Index Job"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedIndexJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onRetry={(job) => {
+            void jobContext?.retrySafeJob(job);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
+      )}
+
+      {(isBackgroundIndexingActive ||
+        indexStatus?.status === "processing" ||
+        indexStatus?.status === "pending") && (
+        <div
+          role="status"
+          className="px-3.5 py-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-300 text-xs flex items-center gap-2"
+        >
+          <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+          <span>
+            Code indexing is currently in progress. Search queries remain available against prior indexed chunks, but completeness is not guaranteed until indexing succeeds.
+          </span>
+        </div>
+      )}
 
       {/* Repository & Snapshot Selection Bar */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 p-4 rounded-lg bg-surface-card border border-border-default">
