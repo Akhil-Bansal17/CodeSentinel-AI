@@ -4,6 +4,8 @@ import { GithubIcon } from "../common/GithubIcon";
 import { Modal } from "../common/Modal";
 import { Button } from "../common/Button";
 import { repositoryService } from "../../services/repositoryService";
+import { jobService } from "../../services/jobService";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
 import { Repository, RepositorySourceType } from "../../types/api";
 
 export interface AddRepositoryModalProps {
@@ -19,6 +21,7 @@ export const AddRepositoryModal: React.FC<AddRepositoryModalProps> = ({
   onSuccess,
   title = "Connect Repository",
 }) => {
+  const jobContext = useOptionalJobContext();
   const [sourceType, setSourceType] = useState<RepositorySourceType>("github");
   const [githubUrl, setGithubUrl] = useState("");
   const [branch, setBranch] = useState("");
@@ -26,6 +29,7 @@ export const AddRepositoryModal: React.FC<AddRepositoryModalProps> = ({
   const [customName, setCustomName] = useState("");
 
   const [loading, setLoading] = useState(false);
+  const [queueing, setQueueing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const resetForm = () => {
@@ -35,12 +39,44 @@ export const AddRepositoryModal: React.FC<AddRepositoryModalProps> = ({
     setCustomName("");
     setErrorMessage(null);
     setLoading(false);
+    setQueueing(false);
   };
 
   const handleClose = () => {
-    if (!loading) {
+    if (!loading && !queueing) {
       resetForm();
       onClose();
+    }
+  };
+
+  const validateAndBuildPayload = () => {
+    if (sourceType === "github") {
+      const trimmed = githubUrl.trim();
+      if (!trimmed) {
+        setErrorMessage("Please enter a GitHub repository URL.");
+        return null;
+      }
+      if (!trimmed.toLowerCase().startsWith("https://github.com/")) {
+        setErrorMessage("URL must start with 'https://github.com/'.");
+        return null;
+      }
+      return {
+        source_type: "github" as const,
+        source_url: trimmed,
+        default_branch: branch.trim() || undefined,
+      };
+    } else {
+      const trimmed = localPath.trim();
+      if (!trimmed) {
+        setErrorMessage("Please enter an absolute local directory path.");
+        return null;
+      }
+      return {
+        source_type: "local" as const,
+        local_path: trimmed,
+        name: customName.trim() || undefined,
+        default_branch: branch.trim() || undefined,
+      };
     }
   };
 
@@ -48,42 +84,12 @@ export const AddRepositoryModal: React.FC<AddRepositoryModalProps> = ({
     e.preventDefault();
     setErrorMessage(null);
 
-    // Form input validation
-    if (sourceType === "github") {
-      const trimmed = githubUrl.trim();
-      if (!trimmed) {
-        setErrorMessage("Please enter a GitHub repository URL.");
-        return;
-      }
-      if (!trimmed.toLowerCase().startsWith("https://github.com/")) {
-        setErrorMessage("URL must start with 'https://github.com/'.");
-        return;
-      }
-    } else {
-      const trimmed = localPath.trim();
-      if (!trimmed) {
-        setErrorMessage("Please enter an absolute local directory path.");
-        return;
-      }
-    }
+    const payload = validateAndBuildPayload();
+    if (!payload) return;
 
     setLoading(true);
 
     try {
-      const payload =
-        sourceType === "github"
-          ? {
-              source_type: "github" as const,
-              source_url: githubUrl.trim(),
-              default_branch: branch.trim() || undefined,
-            }
-          : {
-              source_type: "local" as const,
-              local_path: localPath.trim(),
-              name: customName.trim() || undefined,
-              default_branch: branch.trim() || undefined,
-            };
-
       const repo = await repositoryService.createAndIngestRepository(payload);
       resetForm();
       onSuccess(repo);
@@ -94,6 +100,27 @@ export const AddRepositoryModal: React.FC<AddRepositoryModalProps> = ({
       setErrorMessage(message);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleQueueBackgroundIngest = async () => {
+    setErrorMessage(null);
+    const payload = validateAndBuildPayload();
+    if (!payload) return;
+
+    setQueueing(true);
+    try {
+      const submission = await jobService.submitRepositoryIngest(payload);
+      jobContext?.trackSubmission(submission, payload as unknown as Record<string, unknown>);
+      resetForm();
+      onClose();
+      jobContext?.setDrawerOpen(true);
+    } catch (err: unknown) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to queue background repository ingestion."
+      );
+    } finally {
+      setQueueing(false);
     }
   };
 
@@ -236,22 +263,35 @@ export const AddRepositoryModal: React.FC<AddRepositoryModalProps> = ({
         )}
 
         {/* Modal Actions */}
-        <div className="pt-4 border-t border-border-default flex items-center justify-end gap-2.5">
+        <div className="pt-4 border-t border-border-default flex items-center justify-end gap-2.5 flex-wrap">
           <Button
             type="button"
             variant="secondary"
             size="sm"
             onClick={handleClose}
-            disabled={loading}
+            disabled={loading || queueing}
           >
             Cancel
           </Button>
+
+          {jobContext && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleQueueBackgroundIngest}
+              disabled={loading || queueing}
+              isLoading={queueing}
+            >
+              Queue Background Job
+            </Button>
+          )}
 
           <Button
             type="submit"
             variant="primary"
             size="sm"
-            disabled={loading}
+            disabled={loading || queueing}
             leftIcon={loading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : undefined}
           >
             {loading ? "Ingesting Repository..." : "Start Ingestion"}
