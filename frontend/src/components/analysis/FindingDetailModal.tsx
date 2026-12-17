@@ -16,10 +16,14 @@ import {
   Loader2,
   Copy,
   Check,
+  Clock,
 } from "lucide-react";
 import { AnalysisFinding, FindingSeverity, FindingConfidence } from "../../types/analysis";
 import { RemediationAvailability, RemediationProposal } from "../../types/remediation";
 import { remediationService } from "../../services/remediationService";
+import { jobService } from "../../services/jobService";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
+import { JobInlineTracker } from "../jobs/JobInlineTracker";
 
 interface FindingDetailModalProps {
   finding: AnalysisFinding | null;
@@ -42,9 +46,12 @@ const CONFIDENCE_COLORS: Record<FindingConfidence, { bg: string; text: string; b
 };
 
 export const FindingDetailModal: React.FC<FindingDetailModalProps> = ({ finding, onClose, onViewProposal }) => {
+  const jobContext = useOptionalJobContext();
   const [availability, setAvailability] = useState<RemediationAvailability | null>(null);
   const [availLoading, setAvailLoading] = useState<boolean>(false);
   const [synthesisLoading, setSynthesisLoading] = useState<boolean>(false);
+  const [isQueueingProposal, setIsQueueingProposal] = useState<boolean>(false);
+  const [queuedJobId, setQueuedJobId] = useState<string | null>(null);
   const [generatedProposal, setGeneratedProposal] = useState<RemediationProposal | null>(null);
   const [synthesisError, setSynthesisError] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState<boolean>(false);
@@ -95,6 +102,53 @@ export const FindingDetailModal: React.FC<FindingDetailModalProps> = ({ finding,
       setSynthesisLoading(false);
     }
   };
+
+  const handleQueueProposalJob = async () => {
+    if (!finding || !jobContext) return;
+    try {
+      setIsQueueingProposal(true);
+      setSynthesisError(null);
+      const submission = await jobService.submitRemediationProposal({
+        repository_id: finding.repository_id,
+        finding_id: finding.id,
+      });
+      const tracked = jobContext.trackSubmission(submission, {
+        repository_id: finding.repository_id,
+        finding_id: finding.id,
+      });
+      setQueuedJobId(tracked.id);
+    } catch (err: unknown) {
+      setSynthesisError(err instanceof Error ? err.message : "Failed to queue proposal job.");
+    } finally {
+      setIsQueueingProposal(false);
+    }
+  };
+
+  const trackedProposalJob =
+    queuedJobId && jobContext
+      ? jobContext.jobs.find((j) => j.id === queuedJobId) || null
+      : null;
+
+  useEffect(() => {
+    if (!trackedProposalJob || trackedProposalJob.status !== "succeeded" || generatedProposal) {
+      return;
+    }
+    const propId =
+      typeof trackedProposalJob.result_json?.proposal_id === "string"
+        ? trackedProposalJob.result_json.proposal_id
+        : null;
+    if (!propId) return;
+    let isMounted = true;
+    remediationService
+      .getProposal(propId)
+      .then((prop) => {
+        if (isMounted) setGeneratedProposal(prop);
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [trackedProposalJob, generatedProposal]);
 
   const copyToClipboard = useCallback((text: string, type: "path" | "fingerprint") => {
     if (!navigator?.clipboard?.writeText) return;
@@ -329,12 +383,45 @@ export const FindingDetailModal: React.FC<FindingDetailModalProps> = ({ finding,
                 </div>
               )}
 
+              {trackedProposalJob && !generatedProposal && (
+                <JobInlineTracker
+                  job={trackedProposalJob}
+                  title="Remediation Synthesis Job"
+                  isCancelling={Boolean(jobContext?.cancellingIds[trackedProposalJob.id])}
+                  onCancel={(id) => {
+                    void jobContext?.requestCancellation(id);
+                  }}
+                  onOpenResult={(job) => {
+                    onClose();
+                    jobContext?.navigateToJobResult(job);
+                  }}
+                />
+              )}
+
               {generatedProposal ? (
-                <div className="p-3 rounded-lg bg-surface-base border border-success-border flex items-center justify-between gap-3 flex-wrap">
+                <div
+                  className={`p-3 rounded-lg bg-surface-base border flex items-center justify-between gap-3 flex-wrap ${
+                    generatedProposal.status === "VALIDATION_FAILED"
+                      ? "border-danger-border"
+                      : "border-success-border"
+                  }`}
+                >
                   <div className="space-y-0.5">
-                    <div className="text-xs font-bold text-success-text flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5" />
-                      Patch Proposal Synthesized ({generatedProposal.status})
+                    <div
+                      className={`text-xs font-bold flex items-center gap-1.5 ${
+                        generatedProposal.status === "VALIDATION_FAILED"
+                          ? "text-danger-text"
+                          : "text-success-text"
+                      }`}
+                    >
+                      {generatedProposal.status === "VALIDATION_FAILED" ? (
+                        <AlertOctagon className="w-3.5 h-3.5" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      {generatedProposal.status === "VALIDATION_FAILED"
+                        ? "Patch Proposal Created — Validation Failed"
+                        : `Patch Proposal Synthesized (${generatedProposal.status})`}
                     </div>
                     <div className="text-[11px] text-text-muted font-mono">
                       Target SHA-256: {generatedProposal.target_content_hash.substring(0, 16)}...
@@ -355,24 +442,38 @@ export const FindingDetailModal: React.FC<FindingDetailModalProps> = ({ finding,
                   )}
                 </div>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleSynthesize}
-                  disabled={synthesisLoading}
-                  className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-accent hover:bg-accent-hover text-accent-foreground transition-colors disabled:opacity-50 shadow-xs cursor-pointer"
-                >
-                  {synthesisLoading ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Validating & Generating Patch...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3.5 h-3.5" />
-                      <span>Synthesize Safe Patch Proposal</span>
-                    </>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={handleSynthesize}
+                    disabled={synthesisLoading || isQueueingProposal}
+                    className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-accent hover:bg-accent-hover text-accent-foreground transition-colors disabled:opacity-50 shadow-xs cursor-pointer"
+                  >
+                    {synthesisLoading ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Validating & Generating Patch...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Sparkles className="w-3.5 h-3.5" />
+                        <span>Synthesize Safe Patch Proposal</span>
+                      </>
+                    )}
+                  </button>
+
+                  {jobContext && (
+                    <button
+                      type="button"
+                      onClick={handleQueueProposalJob}
+                      disabled={synthesisLoading || isQueueingProposal}
+                      className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg bg-surface-elevated hover:bg-surface-hover text-text-primary border border-border-default hover:border-border-strong transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      <Clock className="w-3.5 h-3.5 text-accent" />
+                      <span>{isQueueingProposal ? "Queueing..." : "Queue Proposal Job"}</span>
+                    </button>
                   )}
-                </button>
+                </div>
               )}
             </div>
           ) : (
