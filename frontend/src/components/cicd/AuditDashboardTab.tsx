@@ -29,6 +29,8 @@ interface AuditDashboardTabProps {
   selectedAuditRun: AuditRunResponse | null;
   isExecutingAudit: boolean;
   onExecuteAudit: () => void;
+  isQueueingAudit?: boolean;
+  onQueueAudit?: () => void;
   onSelectAuditRun: (id: string) => void;
   onDownloadSarif: () => void;
   onDownloadMarkdown: () => void;
@@ -57,6 +59,8 @@ export const AuditDashboardTab: React.FC<AuditDashboardTabProps> = ({
   selectedAuditRun,
   isExecutingAudit,
   onExecuteAudit,
+  isQueueingAudit = false,
+  onQueueAudit,
   onSelectAuditRun,
   onDownloadSarif,
   onDownloadMarkdown,
@@ -119,6 +123,20 @@ export const AuditDashboardTab: React.FC<AuditDashboardTabProps> = ({
             >
               {isExecutingAudit ? "Executing 6-Pillar Audit..." : "Run Codebase Audit"}
             </Button>
+
+            {onQueueAudit && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="md"
+                onClick={onQueueAudit}
+                disabled={isQueueingAudit}
+                leftIcon={<Clock className="w-4 h-4" />}
+                className="text-xs font-semibold"
+              >
+                {isQueueingAudit ? "Queueing Audit..." : "Queue Audit Job"}
+              </Button>
+            )}
 
             {auditRuns.length > 0 && (
               <div className="flex items-center gap-2">
