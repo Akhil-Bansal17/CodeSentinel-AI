@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   AlertOctagon,
   AlertTriangle,
@@ -22,7 +22,10 @@ import {
 import { Repository } from "../../types/api";
 import { CodebaseHealth, HealthDimension, Recommendation } from "../../types/health";
 import { getRepositoryHealth, listHealthHistory } from "../../services/healthService";
+import { jobService } from "../../services/jobService";
 import { Button } from "../common/Button";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
+import { JobInlineTracker } from "../jobs/JobInlineTracker";
 
 interface CodebaseHealthDashboardProps {
   repository: Repository;
@@ -32,7 +35,9 @@ export const CodebaseHealthDashboard: React.FC<CodebaseHealthDashboardProps> = (
   const [health, setHealth] = useState<CodebaseHealth | null>(null);
   const [history, setHistory] = useState<CodebaseHealth[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [isQueueingJob, setIsQueueingJob] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const jobContext = useOptionalJobContext();
 
   // Recommendations filter state
   const [recommendationPriority, setRecommendationPriority] = useState<string>("ALL");
@@ -66,6 +71,36 @@ export const CodebaseHealthDashboard: React.FC<CodebaseHealthDashboardProps> = (
   useEffect(() => {
     fetchHealth();
   }, [fetchHealth]);
+
+  const lastHealthVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["health.assess"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["health.assess"] || 0;
+    if (version > lastHealthVersionRef.current) {
+      lastHealthVersionRef.current = version;
+      fetchHealth();
+    }
+  }, [jobContext?.lastCompletionVersionByType, fetchHealth]);
+
+  const handleQueueHealthJob = async () => {
+    if (!jobContext) return;
+    setIsQueueingJob(true);
+    setError(null);
+    try {
+      const submission = await jobService.submitHealthAssessment(repository.id, snapshotId);
+      jobContext.trackSubmission(submission, snapshotId ? { snapshot_id: snapshotId } : {});
+    } catch (err: unknown) {
+      setError(
+        err instanceof Error ? err.message : "Failed to queue health assessment job."
+      );
+    } finally {
+      setIsQueueingJob(false);
+    }
+  };
+
+  const trackedJob =
+    jobContext?.getLatestJobFor("health.assess", repository.id) || null;
 
   const getScoreColor = (
     score: number | null
@@ -309,8 +344,37 @@ export const CodebaseHealthDashboard: React.FC<CodebaseHealthDashboardProps> = (
             >
               Recalculate Health
             </Button>
+            {jobContext && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={handleQueueHealthJob}
+                disabled={isQueueingJob}
+                leftIcon={<Clock className="w-3.5 h-3.5" />}
+              >
+                {isQueueingJob ? "Queueing..." : "Queue Job"}
+              </Button>
+            )}
           </div>
         </div>
+
+        {trackedJob && (
+          <div className="mt-4">
+            <JobInlineTracker
+              job={trackedJob}
+              title="Codebase Health Assessment Job"
+              isCancelling={Boolean(jobContext?.cancellingIds[trackedJob.id])}
+              onCancel={(id) => {
+                void jobContext?.requestCancellation(id);
+              }}
+              onRetry={(job) => {
+                void jobContext?.retrySafeJob(job);
+              }}
+              onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+            />
+          </div>
+        )}
 
         {/* Missing Inputs Notice if Partial or Unavailable */}
         {health.missing_inputs.length > 0 && (
