@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useContext, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useContext, useMemo, useRef } from "react";
 import {
   Plus,
   GitFork,
@@ -21,23 +21,31 @@ import { ErrorState } from "../components/common/ErrorState";
 import { BackendUnavailableState } from "../components/common/BackendUnavailableState";
 import { Button } from "../components/common/Button";
 import { Badge } from "../components/common/Badge";
-import { RepositoryDetailView } from "../components/repository/RepositoryDetailView";
+import {
+  RepositoryDetailTab,
+  RepositoryDetailView,
+} from "../components/repository/RepositoryDetailView";
 import { RepositoryContext } from "../context/RepositoryContext";
 import { repositoryService } from "../services/repositoryService";
 import { Repository } from "../types/api";
+import { useOptionalJobContext } from "../hooks/useJobContext";
+import { JobInlineTracker } from "../components/jobs/JobInlineTracker";
 
 export interface RepositoriesPageProps {
   onAnalyzeClick: () => void;
   selectedRepoId?: string | null;
+  initialDetailTab?: RepositoryDetailTab | null;
   onClearSelectedRepo?: () => void;
 }
 
 export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
   onAnalyzeClick,
   selectedRepoId,
+  initialDetailTab,
   onClearSelectedRepo,
 }) => {
   const repoContext = useContext(RepositoryContext);
+  const jobContext = useOptionalJobContext();
 
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<Repository | null>(null);
@@ -195,6 +203,21 @@ export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
     setStatusFilter("all");
   };
 
+  // Auto-refresh repositories when a background repository.ingest job finishes
+  const lastIngestVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["repository.ingest"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["repository.ingest"] || 0;
+    if (version > lastIngestVersionRef.current) {
+      lastIngestVersionRef.current = version;
+      fetchRepositories();
+      repoContext?.refetchRepositories?.();
+    }
+  }, [jobContext?.lastCompletionVersionByType, fetchRepositories, repoContext]);
+
+  const trackedIngestJob = jobContext?.getLatestJobFor("repository.ingest") || null;
+
   if (isBackendUnavailable) {
     return <BackendUnavailableState onRetry={fetchRepositories} />;
   }
@@ -222,6 +245,7 @@ export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
     return (
       <RepositoryDetailView
         repository={selectedRepo}
+        initialTab={initialDetailTab ?? undefined}
         onBack={handleBack}
         onRepositoryUpdated={handleRepositoryUpdated}
         onRepositoryDeleted={handleRepositoryDeleted}
@@ -263,6 +287,21 @@ export const RepositoriesPage: React.FC<RepositoriesPageProps> = ({
           <span>Connect Repository</span>
         </Button>
       </div>
+
+      {trackedIngestJob && (
+        <JobInlineTracker
+          job={trackedIngestJob}
+          title="Background Repository Ingestion"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedIngestJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onRetry={(job) => {
+            void jobContext?.retrySafeJob(job);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
+      )}
 
       {/* Repositories Content */}
       {repositories.length === 0 ? (
