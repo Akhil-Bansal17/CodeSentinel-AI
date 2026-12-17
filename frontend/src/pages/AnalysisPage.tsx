@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useContext, useCallback, useRef } from "react";
-import { ShieldAlert, Play, RotateCw, AlertTriangle, Layers, GitBranch, FolderGit2 } from "lucide-react";
+import { ShieldAlert, Play, RotateCw, AlertTriangle, Layers, GitBranch, FolderGit2, Clock } from "lucide-react";
 import { Repository } from "../types/api";
 import { AnalysisRun } from "../types/analysis";
 import { repositoryService } from "../services/repositoryService";
 import { analysisService } from "../services/analysisService";
+import { jobService } from "../services/jobService";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { LoadingSpinner } from "../components/common/LoadingSpinner";
 import { ErrorState } from "../components/common/ErrorState";
@@ -11,6 +12,8 @@ import { Button } from "../components/common/Button";
 import { AnalysisSummaryCards } from "../components/analysis/AnalysisSummaryCards";
 import { FindingsTable } from "../components/analysis/FindingsTable";
 import { RepositoryContext } from "../context/RepositoryContext";
+import { useOptionalJobContext } from "../hooks/useJobContext";
+import { JobInlineTracker } from "../components/jobs/JobInlineTracker";
 
 export interface AnalysisPageProps {
   initialRepoId?: string | null;
@@ -33,6 +36,9 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({ initialRepoId }) => 
   const [analysisError, setAnalysisError] = useState<string | null>(null);
 
   const [refreshKey, setRefreshKey] = useState<number>(0);
+  const [analysisRefreshKey, setAnalysisRefreshKey] = useState<number>(0);
+  const [isQueueingJob, setIsQueueingJob] = useState<boolean>(false);
+  const jobContext = useOptionalJobContext();
 
   // Sync with initialRepoId changes
   useEffect(() => {
@@ -121,7 +127,18 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({ initialRepoId }) => 
     return () => {
       isCancelled = true;
     };
-  }, [selectedRepoId]);
+  }, [selectedRepoId, analysisRefreshKey]);
+
+  const lastStaticVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["analysis.static"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["analysis.static"] || 0;
+    if (version > lastStaticVersionRef.current) {
+      lastStaticVersionRef.current = version;
+      setAnalysisRefreshKey((k) => k + 1);
+    }
+  }, [jobContext?.lastCompletionVersionByType]);
 
   const selectedRepo = repositories.find((r) => r.id === selectedRepoId) || null;
   const activeRun = analyses.find((r) => r.id === selectedRunId) || analyses[0] || null;
@@ -149,6 +166,27 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({ initialRepoId }) => 
       setIsStartingAnalysis(false);
     }
   }, [selectedRepo]);
+
+  const handleQueueAnalysisJob = useCallback(async () => {
+    if (!selectedRepo || !jobContext) return;
+    setIsQueueingJob(true);
+    setAnalysisError(null);
+    try {
+      const submission = await jobService.submitStaticAnalysis(selectedRepo.id, {
+        snapshot_id: selectedRepo.latest_snapshot?.id,
+      });
+      jobContext.trackSubmission(submission, {
+        snapshot_id: selectedRepo.latest_snapshot?.id,
+      });
+    } catch (err: unknown) {
+      setAnalysisError(err instanceof Error ? err.message : "Failed to queue static analysis job.");
+    } finally {
+      setIsQueueingJob(false);
+    }
+  }, [selectedRepo, jobContext]);
+
+  const trackedAnalysisJob =
+    jobContext?.getLatestJobFor("analysis.static", selectedRepoId || null) || null;
 
   if (loadingRepos) {
     return (
@@ -270,8 +308,40 @@ export const AnalysisPage: React.FC<AnalysisPageProps> = ({ initialRepoId }) => 
           >
             {isStartingAnalysis ? "Analyzing..." : activeRun ? "Run Analysis" : "Run Analysis"}
           </Button>
+
+          {jobContext && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleQueueAnalysisJob}
+              disabled={
+                isQueueingJob ||
+                !selectedRepo?.latest_snapshot ||
+                selectedRepo.latest_snapshot.status !== "completed"
+              }
+              leftIcon={<Clock className="w-3.5 h-3.5" />}
+            >
+              {isQueueingJob ? "Queueing..." : "Queue Job"}
+            </Button>
+          )}
         </div>
       </div>
+
+      {trackedAnalysisJob && (
+        <JobInlineTracker
+          job={trackedAnalysisJob}
+          title="Static Analysis Job"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedAnalysisJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onRetry={(job) => {
+            void jobContext?.retrySafeJob(job);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
+      )}
 
       {/* Selected Repository Context Strip */}
       {selectedRepo && (
