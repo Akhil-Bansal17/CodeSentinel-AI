@@ -1,7 +1,8 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   ChevronDown,
+  Clock,
   Package,
   Play,
   RotateCw,
@@ -15,6 +16,7 @@ import {
   RepositoryDependency,
 } from "../../types/dependency";
 import { dependencyService } from "../../services/dependencyService";
+import { jobService } from "../../services/jobService";
 import { LoadingSpinner } from "../common/LoadingSpinner";
 import { ErrorState } from "../common/ErrorState";
 import { EmptyState } from "../common/EmptyState";
@@ -23,6 +25,8 @@ import { DependencySummaryCards } from "./DependencySummaryCards";
 import { VulnerabilitiesTable } from "./VulnerabilitiesTable";
 import { DependencyInventoryTable } from "./DependencyInventoryTable";
 import { VulnerabilityDetailModal } from "./VulnerabilityDetailModal";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
+import { JobInlineTracker } from "../jobs/JobInlineTracker";
 
 interface DependencyViewProps {
   repository: Repository;
@@ -33,7 +37,9 @@ export const DependencyView: React.FC<DependencyViewProps> = ({ repository }) =>
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [loadingRuns, setLoadingRuns] = useState(true);
   const [isStartingAnalysis, setIsStartingAnalysis] = useState(false);
+  const [isQueueingJob, setIsQueueingJob] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const jobContext = useOptionalJobContext();
 
   // Active sub-view
   const [activeSubTab, setActiveSubTab] = useState<"vulnerabilities" | "inventory">("vulnerabilities");
@@ -163,6 +169,38 @@ export const DependencyView: React.FC<DependencyViewProps> = ({ repository }) =>
     }
   };
 
+  const lastDependencyVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["dependency.scan"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["dependency.scan"] || 0;
+    if (version > lastDependencyVersionRef.current) {
+      lastDependencyVersionRef.current = version;
+      fetchRuns();
+    }
+  }, [jobContext?.lastCompletionVersionByType, fetchRuns]);
+
+  const handleQueueJob = async () => {
+    if (!jobContext) return;
+    setIsQueueingJob(true);
+    setRunError(null);
+    try {
+      const submission = await jobService.submitDependencyScan(repository.id, {
+        snapshot_id: repository.latest_snapshot?.id,
+      });
+      jobContext.trackSubmission(submission, {
+        snapshot_id: repository.latest_snapshot?.id,
+      });
+    } catch (err: unknown) {
+      setRunError(err instanceof Error ? err.message : "Failed to queue dependency scan job.");
+    } finally {
+      setIsQueueingJob(false);
+    }
+  };
+
+  const trackedJob =
+    jobContext?.getLatestJobFor("dependency.scan", repository.id) || null;
+
   if (loadingRuns) {
     return <LoadingSpinner message="Loading dependency intelligence data..." />;
   }
@@ -220,8 +258,35 @@ export const DependencyView: React.FC<DependencyViewProps> = ({ repository }) =>
           >
             {isStartingAnalysis ? "Scanning Dependencies..." : "Run SCA Scan"}
           </Button>
+          {jobContext && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleQueueJob}
+              disabled={isQueueingJob}
+              leftIcon={<Clock className="w-3.5 h-3.5" />}
+            >
+              {isQueueingJob ? "Queueing..." : "Queue Job"}
+            </Button>
+          )}
         </div>
       </div>
+
+      {trackedJob && (
+        <JobInlineTracker
+          job={trackedJob}
+          title="Dependency SCA Scan Job"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onRetry={(job) => {
+            void jobContext?.retrySafeJob(job);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
+      )}
 
       {runError && <ErrorState message={runError} />}
 
