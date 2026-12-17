@@ -1,13 +1,16 @@
-import React, { useState, useEffect } from "react";
-import { ShieldAlert, Play, RotateCw, AlertTriangle } from "lucide-react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { ShieldAlert, Play, RotateCw, AlertTriangle, Clock } from "lucide-react";
 import { Repository, RepositorySnapshot } from "../../types/api";
 import { AnalysisRun } from "../../types/analysis";
 import { analysisService } from "../../services/analysisService";
+import { jobService } from "../../services/jobService";
 import { StatusBadge } from "../common/StatusBadge";
 import { LoadingSpinner } from "../common/LoadingSpinner";
 import { Button } from "../common/Button";
 import { AnalysisSummaryCards } from "../analysis/AnalysisSummaryCards";
 import { FindingsTable } from "../analysis/FindingsTable";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
+import { JobInlineTracker } from "../jobs/JobInlineTracker";
 
 interface RepositoryAnalysisTabProps {
   repository: Repository;
@@ -21,31 +24,73 @@ export const RepositoryAnalysisTab: React.FC<RepositoryAnalysisTabProps> = ({
   const [analyses, setAnalyses] = useState<AnalysisRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
   const [isStartingAnalysis, setIsStartingAnalysis] = useState(false);
+  const [isQueueingJob, setIsQueueingJob] = useState(false);
   const [analysisError, setAnalysisError] = useState<string | null>(null);
+  const jobContext = useOptionalJobContext();
+
+  const loadAnalyses = useCallback(async () => {
+    try {
+      const res = await analysisService.listRepositoryAnalyses(repository.id, 1, 20);
+      setAnalyses(res.items);
+      if (res.items.length > 0) {
+        setSelectedRunId((curr) => curr || res.items[0].id);
+      }
+    } catch (err: unknown) {
+      setAnalysisError(err instanceof Error ? err.message : "Failed to load static analyses.");
+    }
+  }, [repository.id]);
 
   useEffect(() => {
     let isCancelled = false;
 
-    async function loadAnalyses() {
-      try {
-        const res = await analysisService.listRepositoryAnalyses(repository.id, 1, 20);
+    analysisService
+      .listRepositoryAnalyses(repository.id, 1, 20)
+      .then((res) => {
         if (isCancelled) return;
         setAnalyses(res.items);
         if (res.items.length > 0) {
           setSelectedRunId((curr) => curr || res.items[0].id);
         }
-      } catch (err: unknown) {
+      })
+      .catch((err: unknown) => {
         if (isCancelled) return;
         setAnalysisError(err instanceof Error ? err.message : "Failed to load static analyses.");
-      }
-    }
-
-    loadAnalyses();
+      });
 
     return () => {
       isCancelled = true;
     };
   }, [repository.id]);
+
+  const lastStaticVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["analysis.static"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["analysis.static"] || 0;
+    if (version > lastStaticVersionRef.current) {
+      lastStaticVersionRef.current = version;
+      loadAnalyses();
+    }
+  }, [jobContext?.lastCompletionVersionByType, loadAnalyses]);
+
+  const handleQueueJob = async () => {
+    if (!snapshot || !jobContext) return;
+    setIsQueueingJob(true);
+    setAnalysisError(null);
+    try {
+      const submission = await jobService.submitStaticAnalysis(repository.id, {
+        snapshot_id: snapshot.id,
+      });
+      jobContext.trackSubmission(submission, { snapshot_id: snapshot.id });
+    } catch (err: unknown) {
+      setAnalysisError(err instanceof Error ? err.message : "Failed to queue static analysis job.");
+    } finally {
+      setIsQueueingJob(false);
+    }
+  };
+
+  const trackedJob =
+    jobContext?.getLatestJobFor("analysis.static", repository.id) || null;
 
   const handleStartAnalysis = async () => {
     if (!snapshot) return;
@@ -125,8 +170,35 @@ export const RepositoryAnalysisTab: React.FC<RepositoryAnalysisTabProps> = ({
           >
             {isStartingAnalysis ? "Analyzing..." : activeRun ? "Re-run Analysis" : "Run Static Analysis"}
           </Button>
+          {jobContext && (
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleQueueJob}
+              disabled={isQueueingJob || !snapshot || snapshot.status !== "completed"}
+              leftIcon={<Clock className="w-3.5 h-3.5" />}
+            >
+              {isQueueingJob ? "Queueing..." : "Queue Job"}
+            </Button>
+          )}
         </div>
       </div>
+
+      {trackedJob && (
+        <JobInlineTracker
+          job={trackedJob}
+          title="Static Analysis Job"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onRetry={(job) => {
+            void jobContext?.retrySafeJob(job);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
+      )}
 
       {analysisError && (
         <div className="p-3 rounded-md bg-danger-bg border border-danger-border text-xs text-danger-text">
