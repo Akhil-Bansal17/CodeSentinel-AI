@@ -1,10 +1,11 @@
 import React from "react";
-import { Menu, Plus, RefreshCw, GitFork, FolderGit2 } from "lucide-react";
+import { Menu, Plus, RefreshCw, GitFork, FolderGit2, Activity, Loader2 } from "lucide-react";
 import { NavigationTab } from "../../types/navigation";
 import { HealthState } from "../../hooks/useHealth";
 import { Badge } from "../common/Badge";
 import { Button } from "../common/Button";
 import { useRepositoryContext } from "../../context/RepositoryContext";
+import { useOptionalJobContext } from "../../hooks/useJobContext";
 
 export interface HeaderProps {
   currentTab: NavigationTab;
@@ -28,6 +29,7 @@ export const Header: React.FC<HeaderProps> = ({
   } catch {
     repoContext = null;
   }
+  const jobContext = useOptionalJobContext();
 
   const getTabTitle = (tab: NavigationTab): string => {
     switch (tab) {
@@ -144,6 +146,28 @@ export const Header: React.FC<HeaderProps> = ({
             />
           </button>
         </div>
+
+        {/* Global Background Jobs Monitor Trigger */}
+        {jobContext && (
+          <button
+            type="button"
+            onClick={() => jobContext.setDrawerOpen(true)}
+            aria-label="Open background jobs monitor"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-border-default bg-surface-elevated hover:border-accent-border hover:bg-surface-hover text-xs font-mono text-text-secondary hover:text-text-primary transition-colors cursor-pointer shrink-0"
+          >
+            {jobContext.activeCount > 0 ? (
+              <Loader2 className="w-3.5 h-3.5 text-accent animate-spin" aria-hidden="true" />
+            ) : (
+              <Activity className="w-3.5 h-3.5 text-text-muted" aria-hidden="true" />
+            )}
+            <span className="hidden sm:inline">Jobs</span>
+            {jobContext.activeCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-accent text-white text-[10px] font-semibold">
+                {jobContext.activeCount}
+              </span>
+            )}
+          </button>
+        )}
 
         {/* Primary CTA: Analyze Repository */}
         <Button
