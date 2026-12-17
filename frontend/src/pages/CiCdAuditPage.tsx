@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -24,12 +24,15 @@ import { RemediationProposal } from "../types/remediation";
 import { cicdService } from "../services/cicdService";
 import { repositoryService } from "../services/repositoryService";
 import { remediationService } from "../services/remediationService";
+import { jobService } from "../services/jobService";
 import { RepositoryContext } from "../context/RepositoryContext";
 import { WorkflowGeneratorTab } from "../components/cicd/WorkflowGeneratorTab";
 import { AuditDashboardTab } from "../components/cicd/AuditDashboardTab";
 import { PrSynthesisTab } from "../components/cicd/PrSynthesisTab";
 import { Tabs, TabItem } from "../components/common/Tabs";
 import { cn } from "../lib/utils";
+import { useOptionalJobContext } from "../hooks/useJobContext";
+import { JobInlineTracker } from "../components/jobs/JobInlineTracker";
 
 type ActiveSubTab = "workflow" | "audit" | "pr";
 
@@ -39,6 +42,7 @@ interface CiCdAuditPageProps {
 
 export const CiCdAuditPage: React.FC<CiCdAuditPageProps> = ({ initialRepoId }) => {
   const repoContext = useContext(RepositoryContext);
+  const jobContext = useOptionalJobContext();
 
   // Navigation & Repository State
   const [activeTab, setActiveTab] = useState<ActiveSubTab>("workflow");
@@ -71,6 +75,7 @@ export const CiCdAuditPage: React.FC<CiCdAuditPageProps> = ({ initialRepoId }) =
   const [auditRuns, setAuditRuns] = useState<AuditRunListItem[]>([]);
   const [selectedAuditRun, setSelectedAuditRun] = useState<AuditRunResponse | null>(null);
   const [isExecutingAudit, setIsExecutingAudit] = useState<boolean>(false);
+  const [isQueueingAudit, setIsQueueingAudit] = useState<boolean>(false);
   const [_isLoadingAuditDetails, setIsLoadingAuditDetails] = useState<boolean>(false);
   const [severityFilter, setSeverityFilter] = useState<string>("ALL");
 
@@ -271,6 +276,66 @@ export const CiCdAuditPage: React.FC<CiCdAuditPageProps> = ({ initialRepoId }) =
       showFeedback("error", message);
     } finally {
       setIsExecutingAudit(false);
+    }
+  };
+
+  const trackedAuditJob =
+    jobContext?.getLatestJobFor("cicd.audit", selectedRepoId || null) || null;
+
+  const lastAuditVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["cicd.audit"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["cicd.audit"] || 0;
+    if (version <= lastAuditVersionRef.current || !selectedRepoId) return;
+    lastAuditVersionRef.current = version;
+    let isMounted = true;
+    cicdService
+      .listAudits(selectedRepoId)
+      .then((res) => {
+        if (!isMounted) return;
+        setAuditRuns(res.items || []);
+        const summaryAuditId =
+          typeof trackedAuditJob?.result_json?.audit_id === "string"
+            ? trackedAuditJob.result_json.audit_id
+            : res.items?.[0]?.id;
+        if (summaryAuditId) {
+          cicdService
+            .getAudit(summaryAuditId)
+            .then((audit) => {
+              if (isMounted) setSelectedAuditRun(audit);
+            })
+            .catch(() => {});
+        }
+      })
+      .catch(() => {});
+    return () => {
+      isMounted = false;
+    };
+  }, [jobContext?.lastCompletionVersionByType, selectedRepoId, trackedAuditJob]);
+
+  const handleQueueAudit = async () => {
+    if (!selectedRepoId || !jobContext) {
+      showFeedback("error", "Please select a repository first.");
+      return;
+    }
+    setIsQueueingAudit(true);
+    try {
+      const activeSnap = activeRepo?.latest_snapshot?.id;
+      const submission = await jobService.submitCicdAudit({
+        repository_id: selectedRepoId,
+        snapshot_id: activeSnap,
+      });
+      jobContext.trackSubmission(
+        submission,
+        activeSnap ? { snapshot_id: activeSnap } : {}
+      );
+      showFeedback("info", "Queued 6-pillar CI/CD audit background job.");
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : "Failed to queue audit job.";
+      showFeedback("error", message);
+    } finally {
+      setIsQueueingAudit(false);
     }
   };
 
@@ -576,6 +641,21 @@ export const CiCdAuditPage: React.FC<CiCdAuditPageProps> = ({ initialRepoId }) =
         buttonRole="button"
       />
 
+      {trackedAuditJob && (
+        <JobInlineTracker
+          job={trackedAuditJob}
+          title="CI/CD 6-Pillar Audit Job"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedAuditJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onRetry={(job) => {
+            void jobContext?.retrySafeJob(job);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
+      )}
+
       {/* Tab 1: Workflow Generator */}
       {activeTab === "workflow" && (
         <WorkflowGeneratorTab
@@ -616,6 +696,8 @@ export const CiCdAuditPage: React.FC<CiCdAuditPageProps> = ({ initialRepoId }) =
           selectedAuditRun={selectedAuditRun}
           isExecutingAudit={isExecutingAudit}
           onExecuteAudit={handleExecuteAudit}
+          isQueueingAudit={isQueueingAudit}
+          onQueueAudit={jobContext ? handleQueueAudit : undefined}
           onSelectAuditRun={handleSelectAuditRun}
           onDownloadSarif={handleDownloadSarif}
           onDownloadMarkdown={handleDownloadMarkdown}
