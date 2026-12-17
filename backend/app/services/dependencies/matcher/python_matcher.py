@@ -1,6 +1,6 @@
 """Standards-compliant PEP 440 version matching engine for Python (PyPI)."""
 
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
