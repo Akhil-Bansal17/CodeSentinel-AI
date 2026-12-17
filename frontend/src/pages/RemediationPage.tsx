@@ -1,4 +1,4 @@
-import React, { useCallback, useContext, useEffect, useState } from "react";
+import React, { useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   Wrench,
   CheckCircle2,
@@ -36,6 +36,8 @@ import { Modal } from "../components/common/Modal";
 import { StatusBadge } from "../components/common/StatusBadge";
 import { LoadingSpinner } from "../components/common/LoadingSpinner";
 import { cn } from "../lib/utils";
+import { useOptionalJobContext } from "../hooks/useJobContext";
+import { JobInlineTracker } from "../components/jobs/JobInlineTracker";
 
 interface RemediationPageProps {
   initialProposalId?: string | null;
@@ -47,6 +49,7 @@ export const RemediationPage: React.FC<RemediationPageProps> = ({
   onClearInitialProposal,
 }) => {
   const repoContext = useContext(RepositoryContext);
+  const jobContext = useOptionalJobContext();
 
   const [repositories, setRepositories] = useState<Repository[]>([]);
   const [selectedRepoId, setSelectedRepoId] = useState<string>(
@@ -153,6 +156,20 @@ export const RemediationPage: React.FC<RemediationPageProps> = ({
   useEffect(() => {
     loadProposals();
   }, [loadProposals]);
+
+  const lastRemediationVersionRef = useRef<number>(
+    jobContext?.lastCompletionVersionByType["remediation.propose"] || 0
+  );
+  useEffect(() => {
+    const version = jobContext?.lastCompletionVersionByType["remediation.propose"] || 0;
+    if (version > lastRemediationVersionRef.current) {
+      lastRemediationVersionRef.current = version;
+      loadProposals();
+    }
+  }, [jobContext?.lastCompletionVersionByType, loadProposals]);
+
+  const trackedRemediationJob =
+    jobContext?.getLatestJobFor("remediation.propose", selectedRepoId || null) || null;
 
   const handleValidate = async () => {
     if (!selectedProposal) return;
@@ -341,6 +358,18 @@ export const RemediationPage: React.FC<RemediationPageProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {trackedRemediationJob && (
+        <JobInlineTracker
+          job={trackedRemediationJob}
+          title="Remediation Proposal Synthesis Job"
+          isCancelling={Boolean(jobContext?.cancellingIds[trackedRemediationJob.id])}
+          onCancel={(id) => {
+            void jobContext?.requestCancellation(id);
+          }}
+          onOpenResult={(job) => jobContext?.navigateToJobResult(job)}
+        />
       )}
 
       {/* Global Error Banner */}
