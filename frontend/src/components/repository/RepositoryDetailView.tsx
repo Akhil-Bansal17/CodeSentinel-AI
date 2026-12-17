@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   FolderTree,
   ShieldAlert,
@@ -19,6 +19,7 @@ import { CiCdAuditPage } from "../../pages/CiCdAuditPage";
 
 export interface RepositoryDetailViewProps {
   repository: Repository;
+  initialTab?: RepositoryDetailTab;
   onBack: () => void;
   onRepositoryUpdated: (updated: Repository) => void;
   onRepositoryDeleted: (deletedId: string) => void;
@@ -34,11 +35,16 @@ export type RepositoryDetailTab =
 
 export const RepositoryDetailView: React.FC<RepositoryDetailViewProps> = ({
   repository,
+  initialTab = "overview",
   onBack,
   onRepositoryUpdated,
   onRepositoryDeleted,
 }) => {
-  const [activeTab, setActiveTab] = useState<RepositoryDetailTab>("overview");
+  const [activeTab, setActiveTab] = useState<RepositoryDetailTab>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
 
   const tabs: TabItem[] = [
     {
