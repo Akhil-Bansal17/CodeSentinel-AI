@@ -3,8 +3,9 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 import uuid
 
 import pytest
@@ -29,9 +30,23 @@ class PgSlowHandler(JobHandler):
     job_type = "pg.slow_heartbeat"
     is_idempotent = True
 
+    def __init__(self, worker_getter: Optional[Callable[[], Optional[JobWorker]]] = None) -> None:
+        self._worker_getter = worker_getter
+
     def execute(self, context: JobContext) -> Optional[Dict[str, Any]]:
         context.update_progress(25.0, stage="working")
-        time.sleep(0.3)
+        worker = self._worker_getter() if self._worker_getter else None
+        if worker is not None:
+            worker.wait_for_heartbeats(2, timeout=5.0)
+        else:
+            time.sleep(0.3)
+        # Verify concurrent heartbeat updates did not overwrite progress or stage
+        persisted = context.db.get(Job, context.job_id)
+        if persisted is not None:
+            context.db.refresh(persisted)
+            assert persisted.progress_percent == 25.0
+            assert persisted.current_stage == "working"
+            assert persisted.status == JobStatus.RUNNING.value
         context.check_cancelled()
         context.update_progress(85.0, stage="finishing")
         return {"pg_slow": True}
@@ -118,9 +133,10 @@ def test_pg_concurrent_workers_skip_locked_no_duplicates(pg_session_factory):
 
 
 def test_pg_heartbeat_rollback_retry_cancel_recovery_and_restart(pg_session_factory):
+    worker_ref: List[Optional[JobWorker]] = [None]
     reg = JobHandlerRegistry()
     reg.register(SystemNoopJobHandler())
-    reg.register(PgSlowHandler())
+    reg.register(PgSlowHandler(worker_getter=lambda: worker_ref[0]))
     reg.register(PgFailingRollbackHandler())
     reg.register(PgCancellableHandler(pg_session_factory))
 
@@ -142,13 +158,20 @@ def test_pg_heartbeat_rollback_retry_cancel_recovery_and_restart(pg_session_fact
         worker_id="pg-lifecycle-worker",
         heartbeat_interval_seconds=0.05,
     )
+    worker_ref[0] = worker
 
     # 1. Slow job succeeds with live heartbeats
     done_slow = worker.run_once()
     assert done_slow.id == slow_id
     assert done_slow.status == JobStatus.SUCCEEDED.value
+    assert done_slow.progress_percent == 100.0
+    assert done_slow.current_stage == "completed"
     assert done_slow.heartbeat_at > done_slow.started_at
     assert worker.heartbeats_sent >= 2
+    assert not any(
+        t.name.startswith(f"job-heartbeat-{slow_id[:8]}") and t.is_alive()
+        for t in threading.enumerate()
+    )
 
     # 2. First fail triggers idempotent retry (requeued, secret masked, rollback clean)
     retry_1 = worker.run_once()
@@ -201,3 +224,71 @@ def test_pg_heartbeat_rollback_retry_cancel_recovery_and_restart(pg_session_fact
     assert recovered_done.id == interrupted_id
     assert recovered_done.status == JobStatus.SUCCEEDED.value
     restarted_engine.dispose()
+
+
+def test_pg_multiple_workers_independent_heartbeats_and_clean_shutdown(pg_session_factory):
+    barrier = threading.Barrier(2, timeout=5.0)
+    workers_by_id: Dict[str, JobWorker] = {}
+
+    class MultiSlowHandler(JobHandler):
+        job_type = "pg.slow_heartbeat"
+        is_idempotent = True
+
+        def execute(self, context: JobContext) -> Optional[Dict[str, Any]]:
+            context.update_progress(35.0, stage="parallel_work")
+            row = context.db.get(Job, context.job_id)
+            assert row is not None and row.worker_id is not None
+            w = workers_by_id[row.worker_id]
+            barrier.wait()
+            beats = w.wait_for_heartbeats(2, timeout=5.0)
+            assert beats >= 2
+            context.db.refresh(row)
+            assert row.current_stage == "parallel_work"
+            assert row.progress_percent == 35.0
+            context.check_cancelled()
+            context.update_progress(90.0, stage="parallel_done")
+            return {"worker": row.worker_id}
+
+    reg = JobHandlerRegistry()
+    reg.register(MultiSlowHandler())
+
+    with pg_session_factory() as db:
+        svc = JobService(db, registry=reg)
+        j1 = svc.create_job(job_type="pg.slow_heartbeat", idempotency_key=f"pg-mw-1-{uuid.uuid4()}")
+        j2 = svc.create_job(job_type="pg.slow_heartbeat", idempotency_key=f"pg-mw-2-{uuid.uuid4()}")
+        job_ids = {j1.id, j2.id}
+
+    worker_a = JobWorker(
+        session_factory=pg_session_factory,
+        registry=reg,
+        worker_id="pg-hb-worker-a",
+        job_types=["pg.slow_heartbeat"],
+        heartbeat_interval_seconds=0.05,
+    )
+    worker_b = JobWorker(
+        session_factory=pg_session_factory,
+        registry=reg,
+        worker_id="pg-hb-worker-b",
+        job_types=["pg.slow_heartbeat"],
+        heartbeat_interval_seconds=0.05,
+    )
+    workers_by_id[worker_a.worker_id] = worker_a
+    workers_by_id[worker_b.worker_id] = worker_b
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        fut_a = pool.submit(worker_a.run_once)
+        fut_b = pool.submit(worker_b.run_once)
+        done_a = fut_a.result(timeout=10.0)
+        done_b = fut_b.result(timeout=10.0)
+
+    assert done_a is not None and done_b is not None
+    assert {done_a.id, done_b.id} == job_ids
+    assert done_a.status == JobStatus.SUCCEEDED.value
+    assert done_b.status == JobStatus.SUCCEEDED.value
+    assert worker_a.heartbeats_sent >= 2
+    assert worker_b.heartbeats_sent >= 2
+    assert not any(
+        t.name.startswith("job-heartbeat-") and t.is_alive()
+        for t in threading.enumerate()
+    )
+
