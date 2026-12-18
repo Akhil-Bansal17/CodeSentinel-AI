@@ -43,7 +43,18 @@ class JobWorker:
             if heartbeat_interval_seconds is None
             else heartbeat_interval_seconds
         )
+        self._heartbeat_lock = threading.Lock()
+        self._heartbeat_cond = threading.Condition(self._heartbeat_lock)
         self.heartbeats_sent: int = 0
+
+    def wait_for_heartbeats(self, target_count: int, *, timeout: float = 5.0) -> int:
+        """Block deterministically until at least target_count heartbeats commit or timeout."""
+        with self._heartbeat_cond:
+            self._heartbeat_cond.wait_for(
+                lambda: self.heartbeats_sent >= target_count,
+                timeout=timeout,
+            )
+            return self.heartbeats_sent
 
     @contextmanager
     def _session_scope(self) -> Iterator[Session]:
@@ -97,14 +108,23 @@ class JobWorker:
         stop_event = threading.Event()
 
         def _beat_loop() -> None:
-            while not stop_event.wait(timeout=interval):
+            next_deadline = time.monotonic() + interval
+            while True:
+                remaining = next_deadline - time.monotonic()
+                if remaining > 0.0 and stop_event.wait(timeout=remaining):
+                    break
+                if stop_event.is_set():
+                    break
                 try:
                     with self._session_scope() as hb_db:
                         hb_svc = JobService(hb_db, registry=None)
                         if hb_svc.touch_heartbeat(job_id, self.worker_id):
-                            self.heartbeats_sent += 1
+                            with self._heartbeat_cond:
+                                self.heartbeats_sent += 1
+                                self._heartbeat_cond.notify_all()
                 except Exception as exc:
                     logger.debug("Heartbeat update skipped for job [%s]: %s", job_id, exc)
+                next_deadline = max(time.monotonic(), next_deadline + interval)
 
         thread = threading.Thread(
             target=_beat_loop,
