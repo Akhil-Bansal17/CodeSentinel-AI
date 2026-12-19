@@ -25,6 +25,15 @@ from backend.app.models.base import (
     VulnerabilityAdvisory,
 )
 from backend.app.models.job import Job, JobStatus, TERMINAL_JOB_STATUSES, VALID_JOB_TRANSITIONS
+from backend.app.models.intelligence import (
+    IntelligenceRunStatus,
+    IntelligenceRunStep,
+    IntelligenceStepStatus,
+    RepositoryIntelligenceRun,
+    TERMINAL_INTELLIGENCE_STATUSES,
+    TERMINAL_STEP_STATUSES,
+    VALID_INTELLIGENCE_TRANSITIONS,
+)
 
 __all__ = [
     "Base",
@@ -53,4 +62,11 @@ __all__ = [
     "JobStatus",
     "TERMINAL_JOB_STATUSES",
     "VALID_JOB_TRANSITIONS",
+    "RepositoryIntelligenceRun",
+    "IntelligenceRunStep",
+    "IntelligenceRunStatus",
+    "IntelligenceStepStatus",
+    "TERMINAL_INTELLIGENCE_STATUSES",
+    "TERMINAL_STEP_STATUSES",
+    "VALID_INTELLIGENCE_TRANSITIONS",
 ]
