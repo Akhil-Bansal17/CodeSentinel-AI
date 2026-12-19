@@ -1,0 +1,559 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { Repository } from "../src/types/api";
+import {
+  IntelligenceRunDetail,
+  IntelligenceRunSummary,
+} from "../src/types/intelligence";
+import { JobRecord, JobStatusSnapshot } from "../src/types/job";
+import { intelligenceService } from "../src/services/intelligenceService";
+import { jobService } from "../src/services/jobService";
+import { repositoryService } from "../src/services/repositoryService";
+import { JobProvider } from "../src/context/JobContext";
+import { RepositoryIntelligenceView } from "../src/components/intelligence/RepositoryIntelligenceView";
+import { RepositoryIntelligencePage } from "../src/pages/RepositoryIntelligencePage";
+
+const sampleRepo: Repository = {
+  id: "repo-intel-1",
+  name: "sentinel-platform",
+  source_type: "local",
+  source_url: null,
+  source_identifier: "/workspace/sentinel-platform",
+  default_branch: "main",
+  status: "completed",
+  created_at: "2026-12-19T10:00:00Z",
+  updated_at: "2026-12-19T10:05:00Z",
+  latest_snapshot: {
+    id: "snap-1",
+    repository_id: "repo-intel-1",
+    status: "completed",
+    branch: "main",
+    commit_sha: "abc1234",
+    started_at: "2026-12-19T10:00:00Z",
+    completed_at: "2026-12-19T10:05:00Z",
+    file_count: 14,
+    source_file_count: 12,
+    ignored_file_count: 2,
+    total_size_bytes: 14000,
+    directory_count: 3,
+    total_lines_of_code: 620,
+    language_distribution: {
+      python: {
+        file_count: 12,
+        lines_of_code: 620,
+        size_bytes: 14000,
+        percentage: 100,
+      },
+    },
+    metrics_json: {
+      summary: {
+        total_files: 14,
+        source_files: 12,
+        ignored_files: 2,
+        total_size_bytes: 14000,
+        directory_count: 3,
+        total_lines_of_code: 620,
+      },
+      language_distribution: {},
+      category_distribution: {},
+      largest_files: [],
+      top_level_directories: [],
+    },
+  },
+};
+
+function makeDetail(overrides: Partial<IntelligenceRunDetail> = {}): IntelligenceRunDetail {
+  const now = "2026-12-19T12:00:00Z";
+  return {
+    id: overrides.id || "intel-run-1",
+    repository_id: "repo-intel-1",
+    snapshot_id: "snap-1",
+    status: overrides.status || "succeeded",
+    progress_percent: overrides.progress_percent ?? 100,
+    current_stage: overrides.current_stage || "succeeded",
+    requested_capabilities: overrides.requested_capabilities || [
+      "analysis.static",
+      "dependency.scan",
+      "architecture.analyze",
+      "search.index",
+      "health.assess",
+    ],
+    cancel_requested: overrides.cancel_requested ?? false,
+    error_code: overrides.error_code ?? null,
+    error_summary: overrides.error_summary ?? null,
+    idempotency_key: null,
+    initiated_by: null,
+    started_at: now,
+    completed_at: overrides.completed_at !== undefined ? overrides.completed_at : now,
+    created_at: overrides.created_at || now,
+    updated_at: overrides.updated_at || now,
+    summary_json: {},
+    steps: overrides.steps || [
+      {
+        id: "step-1",
+        intelligence_run_id: overrides.id || "intel-run-1",
+        capability: "analysis.static",
+        stage_group: "core_intelligence",
+        execution_order: 2,
+        status: "succeeded",
+        depends_on: [],
+        wait_for_completion: [],
+        job_id: "job-static",
+        job_status: "succeeded",
+        job_progress_percent: 100,
+        job_current_stage: "completed",
+        job_started_at: now,
+        job_completed_at: now,
+        job_error_code: null,
+        job_error_summary: null,
+        job_retry_count: 0,
+        job_max_retries: 0,
+        result_ref: { analysis_run_id: "ar-1" },
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: "step-2",
+        intelligence_run_id: overrides.id || "intel-run-1",
+        capability: "architecture.analyze",
+        stage_group: "core_intelligence",
+        execution_order: 4,
+        status: "succeeded",
+        depends_on: [],
+        wait_for_completion: [],
+        job_id: "job-arch",
+        job_status: "succeeded",
+        job_progress_percent: 100,
+        job_current_stage: "completed",
+        job_started_at: now,
+        job_completed_at: now,
+        job_error_code: null,
+        job_error_summary: null,
+        job_retry_count: 0,
+        job_max_retries: 0,
+        result_ref: { architecture_run_id: "arch-1" },
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: "step-3",
+        intelligence_run_id: overrides.id || "intel-run-1",
+        capability: "health.assess",
+        stage_group: "final_intelligence",
+        execution_order: 6,
+        status: "succeeded",
+        depends_on: [],
+        wait_for_completion: ["analysis.static", "architecture.analyze"],
+        job_id: "job-health",
+        job_status: "succeeded",
+        job_progress_percent: 100,
+        job_current_stage: "completed",
+        job_started_at: now,
+        job_completed_at: now,
+        job_error_code: null,
+        job_error_summary: null,
+        job_retry_count: 0,
+        job_max_retries: 0,
+        result_ref: { assessment_id: "hlth-1" },
+        created_at: now,
+        updated_at: now,
+      },
+    ],
+    aggregated: overrides.aggregated || {
+      references: {
+        snapshot: {
+          snapshot_id: "snap-1",
+          status: "completed",
+          branch: "main",
+          commit_sha: "abc1234",
+          file_count: 14,
+          source_file_count: 12,
+          total_lines_of_code: 620,
+        },
+        static_analysis: {
+          analysis_run_id: "ar-1",
+          snapshot_id: "snap-1",
+          status: "completed",
+          files_discovered: 12,
+          files_analyzed: 12,
+          files_skipped: 0,
+          findings_count: 3,
+          severity_distribution: { HIGH: 1, MEDIUM: 2 },
+          category_distribution: { SECURITY: 1, MAINTAINABILITY: 2 },
+        },
+        dependency_analysis: {
+          dependency_run_id: "dr-1",
+          snapshot_id: "snap-1",
+          status: "completed",
+          manifest_files_count: 1,
+          dependencies_discovered: 4,
+          dependencies_resolved: 4,
+          vulnerabilities_count: 1,
+          vulnerabilities_by_severity: { HIGH: 1 },
+        },
+        architecture_analysis: {
+          architecture_run_id: "arch-1",
+          snapshot_id: "snap-1",
+          status: "completed",
+          modules_analyzed: 8,
+          internal_edges_count: 10,
+          external_deps_count: 2,
+          cycles_count: 1,
+          violations_count: 1,
+          policy_configured: true,
+        },
+        search_index: {
+          index_run_id: "idx-1",
+          snapshot_id: "snap-1",
+          status: "completed",
+          chunk_count: 42,
+          files_indexed: 12,
+          files_skipped: 0,
+          embedding_provider: "none",
+        },
+        health_assessment: {
+          assessment_id: "hlth-1",
+          snapshot_id: "snap-1",
+          status: "completed",
+          overall_score: 78.5,
+          scoring_version: "1.0.0",
+          contributing_runs: {},
+          missing_inputs: [],
+        },
+      },
+      totals: {
+        static_findings: 3,
+        dependencies_discovered: 4,
+        dependency_vulnerabilities: 1,
+        architecture_modules: 8,
+        architecture_cycles: 1,
+        architecture_violations: 1,
+        indexed_chunks: 42,
+        health_score: 78.5,
+        health_status: "completed",
+        cicd_overall_status: null,
+      },
+      step_counts: {
+        total: 3,
+        succeeded: 3,
+        failed: 0,
+        blocked: 0,
+        cancelled: 0,
+        running: 0,
+        queued: 0,
+        pending_dependency: 0,
+      },
+      evidence_links: {
+        module_finding_links: [
+          {
+            file_path: "src/auth.py",
+            in_architecture_graph: true,
+            static_finding_count: 2,
+            static_finding_ids: ["f-1", "f-2"],
+            severity_breakdown: { HIGH: 1, MEDIUM: 1 },
+            architecture_violation_count: 1,
+            architecture_violation_ids: ["v-1"],
+            cycle_ids: ["scc-1"],
+            afferent_coupling: 2,
+            efferent_coupling: 3,
+            instability: 0.6,
+          },
+        ],
+        dependency_module_links: [
+          {
+            vulnerability_id: "vuln-1",
+            advisory_id: "GHSA-req-1",
+            package_name: "requests",
+            ecosystem: "pypi",
+            severity: "HIGH",
+            manifest_path: "requirements.txt",
+            remediation_version: "2.31.0",
+            importing_modules: ["src/auth.py"],
+            importing_module_count: 1,
+          },
+        ],
+      },
+    },
+  };
+}
+
+describe("Phase 4 Repository Intelligence UI", () => {
+  beforeEach(() => {
+    window.sessionStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("renders error and empty states cleanly, starts a full assessment, and navigates to deep evidence", async () => {
+    vi.spyOn(jobService, "listJobs").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 25 });
+    const listSpy = vi
+      .spyOn(intelligenceService, "listIntelligenceRuns")
+      .mockRejectedValueOnce(new Error("Backend timeout"))
+      .mockResolvedValueOnce({ items: [], total: 0, page: 1, page_size: 20 });
+
+    const createdDetail = makeDetail({ id: "intel-new-1" });
+    const startSpy = vi
+      .spyOn(intelligenceService, "startIntelligenceRun")
+      .mockResolvedValue(createdDetail);
+    const navSpy = vi.fn();
+
+    render(
+      <JobProvider pollIntervalMs={0}>
+        <RepositoryIntelligenceView
+          repository={sampleRepo}
+          onNavigateDestination={navSpy}
+        />
+      </JobProvider>
+    );
+
+    expect(await screen.findByText(/Unable to Load Repository Intelligence/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Retry/i }));
+
+    expect(await screen.findByText(/No intelligence assessments yet/i)).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getAllByRole("button", { name: /Run Full Assessment/i })[0]);
+    await waitFor(() =>
+      expect(startSpy).toHaveBeenCalledWith("repo-intel-1", {
+        capabilities: undefined,
+        reingest: false,
+      })
+    );
+
+    const authMatches = await screen.findAllByText(/src\/auth\.py/);
+    expect(authMatches.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/GHSA-req-1/)).toBeInTheDocument();
+    expect(screen.getByText("78.5")).toBeInTheDocument();
+
+    const inspectButtons = screen.getAllByRole("button", { name: /Inspect/i });
+    fireEvent.click(inspectButtons[0]);
+    expect(navSpy).toHaveBeenCalledWith({
+      tab: "repositories",
+      detailSubTab: "analysis",
+      repositoryId: "repo-intel-1",
+    });
+  });
+
+  it("handles partial failures, selective retry, and run history switching without losing succeeded stages", async () => {
+    vi.spyOn(jobService, "listJobs").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 25 });
+    const partialRun = makeDetail({
+      id: "intel-partial-1",
+      status: "partially_succeeded",
+      progress_percent: 66.7,
+      current_stage: "partially_succeeded",
+      error_summary: "Completed with partial failures in: architecture.analyze.",
+      steps: [
+        {
+          ...makeDetail().steps[0],
+          status: "succeeded",
+        },
+        {
+          ...makeDetail().steps[1],
+          status: "failed",
+          job_status: "failed",
+          job_error_summary: "Graph builder timed out",
+        },
+        {
+          ...makeDetail().steps[2],
+          status: "succeeded",
+        },
+      ],
+      aggregated: {
+        ...makeDetail().aggregated,
+        step_counts: {
+          total: 3,
+          succeeded: 2,
+          failed: 1,
+          blocked: 0,
+          cancelled: 0,
+          running: 0,
+          queued: 0,
+          pending_dependency: 0,
+        },
+      },
+    });
+    const olderRun = makeDetail({
+      id: "intel-older-0",
+      status: "succeeded",
+      progress_percent: 100,
+      created_at: "2026-12-18T10:00:00Z",
+    });
+
+    vi.spyOn(intelligenceService, "listIntelligenceRuns").mockResolvedValue({
+      items: [partialRun as IntelligenceRunSummary, olderRun as IntelligenceRunSummary],
+      total: 2,
+      page: 1,
+      page_size: 20,
+    });
+    const getSpy = vi
+      .spyOn(intelligenceService, "getIntelligenceRun")
+      .mockImplementation(async (id) => (id === "intel-older-0" ? olderRun : partialRun));
+
+    const retrySpy = vi
+      .spyOn(intelligenceService, "retryIntelligenceRun")
+      .mockResolvedValue({
+        ...partialRun,
+        status: "running",
+        error_summary: null,
+      });
+
+    render(
+      <JobProvider pollIntervalMs={0}>
+        <RepositoryIntelligenceView repository={sampleRepo} />
+      </JobProvider>
+    );
+
+    expect(await screen.findByText(/Partial Assessment Complete:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Graph builder timed out/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Retry Failed Stages/i }));
+    await waitFor(() => expect(retrySpy).toHaveBeenCalledWith("intel-partial-1"));
+
+    // Click historical run row to inspect prior run
+    fireEvent.click(screen.getByText(/#intel-ol/i));
+    await waitFor(() => expect(getSpy).toHaveBeenCalledWith("intel-older-0"));
+  });
+
+  it("synchronizes active run updates through global JobContext polling, supports cancellation, and survives remounts", async () => {
+    vi.useFakeTimers();
+
+    const runningDetail = makeDetail({
+      id: "intel-live-1",
+      status: "running",
+      progress_percent: 33,
+      current_stage: "core_intelligence",
+      completed_at: null,
+      steps: [
+        {
+          ...makeDetail().steps[0],
+          status: "running",
+          job_id: "job-live-static",
+          job_status: "running",
+          job_progress_percent: 45,
+          job_current_stage: "parsing_ast",
+        },
+      ],
+    });
+    const finishedDetail = makeDetail({
+      id: "intel-live-1",
+      status: "succeeded",
+      progress_percent: 100,
+    });
+
+    const activeChildJob: JobRecord = {
+      id: "job-live-static",
+      job_type: "analysis.static",
+      status: "running",
+      repository_id: "repo-intel-1",
+      payload_json: {},
+      result_json: null,
+      progress_percent: 45,
+      current_stage: "parsing_ast",
+      started_at: "2026-12-19T12:00:00Z",
+      completed_at: null,
+      heartbeat_at: null,
+      worker_id: "w-1",
+      error_summary: null,
+      error_code: null,
+      retry_count: 0,
+      max_retries: 0,
+      is_idempotent: true,
+      cancel_requested: false,
+      idempotency_key: null,
+      created_at: "2026-12-19T12:00:00Z",
+      updated_at: "2026-12-19T12:00:00Z",
+    };
+
+    vi.spyOn(repositoryService, "listRepositories").mockResolvedValue({
+      items: [sampleRepo],
+      total: 1,
+      page: 1,
+      page_size: 50,
+    });
+    vi.spyOn(jobService, "listJobs").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 25 });
+    vi.spyOn(jobService, "getJob").mockImplementation(async () => activeChildJob);
+    vi.spyOn(jobService, "getJobStatus").mockResolvedValue({
+      id: "job-live-static",
+      job_type: "analysis.static",
+      status: "succeeded",
+      repository_id: "repo-intel-1",
+      progress_percent: 100,
+      current_stage: "completed",
+      cancel_requested: false,
+      retry_count: 0,
+      max_retries: 0,
+      error_summary: null,
+      error_code: null,
+      started_at: "2026-12-19T12:00:00Z",
+      completed_at: "2026-12-19T12:00:05Z",
+      updated_at: "2026-12-19T12:00:05Z",
+    } as JobStatusSnapshot);
+
+    vi.spyOn(intelligenceService, "listIntelligenceRuns").mockResolvedValue({
+      items: [runningDetail as IntelligenceRunSummary],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    });
+    let detailCall = 0;
+    vi.spyOn(intelligenceService, "getIntelligenceRun").mockImplementation(async () => {
+      detailCall += 1;
+      return detailCall === 1 ? runningDetail : finishedDetail;
+    });
+
+    const cancelSpy = vi
+      .spyOn(intelligenceService, "cancelIntelligenceRun")
+      .mockResolvedValue({
+        ...runningDetail,
+        status: "cancelling",
+        cancel_requested: true,
+      });
+
+    const { unmount } = render(
+      <JobProvider pollIntervalMs={500}>
+        <RepositoryIntelligencePage initialRepoId="repo-intel-1" />
+      </JobProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getAllByText(/33%/i).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(screen.getByRole("button", { name: /Cancel Assessment/i }));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(cancelSpy).toHaveBeenCalled();
+
+    // Global JobContext poll advances and triggers refresh to terminal succeeded state
+    await act(async () => {
+      vi.advanceTimersByTime(550);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(screen.getAllByText(/100%/i).length).toBeGreaterThanOrEqual(1);
+
+    // Unmount and remount simulates navigation away & back using backend truth
+    unmount();
+    render(
+      <JobProvider pollIntervalMs={0}>
+        <RepositoryIntelligencePage initialRepoId="repo-intel-1" />
+      </JobProvider>
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(screen.getAllByText(/100%/i).length).toBeGreaterThanOrEqual(1);
+  });
+});
