@@ -6,11 +6,13 @@ import {
   Network,
   Activity,
   GitBranch,
+  Cpu,
 } from "lucide-react";
 import { Repository } from "../../types/api";
 import { Tabs, TabItem } from "../common/Tabs";
 import { RepositoryHeader } from "./RepositoryHeader";
 import { RepositoryOverviewTab } from "./RepositoryOverviewTab";
+import { RepositoryIntelligenceView } from "../intelligence/RepositoryIntelligenceView";
 import { RepositoryAnalysisTab } from "./RepositoryAnalysisTab";
 import { DependencyView } from "../dependency/DependencyView";
 import { ArchitectureView } from "../architecture/ArchitectureView";
@@ -27,6 +29,7 @@ export interface RepositoryDetailViewProps {
 
 export type RepositoryDetailTab =
   | "overview"
+  | "intelligence"
   | "analysis"
   | "dependencies"
   | "architecture"
@@ -51,6 +54,11 @@ export const RepositoryDetailView: React.FC<RepositoryDetailViewProps> = ({
       id: "overview",
       label: "Files & Structure",
       icon: <FolderTree className="w-3.5 h-3.5" />,
+    },
+    {
+      id: "intelligence",
+      label: "Intelligence",
+      icon: <Cpu className="w-3.5 h-3.5" />,
     },
     {
       id: "analysis",
@@ -108,6 +116,17 @@ export const RepositoryDetailView: React.FC<RepositoryDetailViewProps> = ({
           <RepositoryOverviewTab
             repository={repository}
             snapshot={repository.latest_snapshot}
+          />
+        )}
+
+        {activeTab === "intelligence" && (
+          <RepositoryIntelligenceView
+            repository={repository}
+            onNavigateDestination={(dest) => {
+              if (dest.detailSubTab) {
+                setActiveTab(dest.detailSubTab);
+              }
+            }}
           />
         )}
 
