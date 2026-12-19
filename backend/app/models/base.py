@@ -110,6 +110,12 @@ class Repository(Base, TimestampMixin):
         cascade="all, delete-orphan",
         order_by="desc(Job.created_at)",
     )
+    intelligence_runs: Mapped[List["RepositoryIntelligenceRun"]] = relationship(
+        "RepositoryIntelligenceRun",
+        back_populates="repository",
+        cascade="all, delete-orphan",
+        order_by="desc(RepositoryIntelligenceRun.created_at)",
+    )
 
 
 class RepositorySnapshot(Base, TimestampMixin):
