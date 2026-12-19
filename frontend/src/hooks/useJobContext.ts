@@ -16,12 +16,14 @@ export interface JobContextType {
   isDrawerOpen: boolean;
   selectedJobId: string | null;
   lastCompletionVersionByType: Record<string, number>;
+  jobUpdateVersion: number;
   setDrawerOpen: (open: boolean) => void;
   setSelectedJobId: (jobId: string | null) => void;
   trackSubmission: (
     submission: JobSubmissionResponse,
     payload?: Record<string, unknown>
   ) => JobRecord;
+  registerJobIds: (jobIds: string[]) => Promise<void>;
   refreshJobs: () => Promise<void>;
   refreshJobDetail: (jobId: string) => Promise<JobRecord | null>;
   requestCancellation: (jobId: string, reason?: string) => Promise<JobRecord | null>;
