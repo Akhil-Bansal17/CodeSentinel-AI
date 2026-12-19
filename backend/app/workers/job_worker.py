@@ -71,11 +71,31 @@ class JobWorker:
         db.expunge(job)
         return job
 
+    def _notify_intelligence_orchestrator(self, db: Session, job_id: str) -> None:
+        """Notify parent intelligence run orchestrator cleanly after a child job updates."""
+        try:
+            from backend.app.services.intelligence.orchestrator import IntelligenceOrchestratorService
+
+            IntelligenceOrchestratorService(db, registry=self.registry).on_child_job_update(job_id)
+        except Exception as exc:
+            logger.warning("Intelligence orchestrator notification skipped for job [%s]: %s", job_id, exc)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+
     def recover_interrupted_jobs(self) -> Dict[str, int]:
-        """Recover any interrupted running jobs whose heartbeat expired."""
+        """Recover any interrupted running jobs whose heartbeat expired and advance stranded intelligence runs."""
         with self._session_scope() as db:
             service = JobService(db, registry=self.registry)
-            return service.recover_stale_jobs(stale_after_seconds=self.stale_after_seconds)
+            summary = service.recover_stale_jobs(stale_after_seconds=self.stale_after_seconds)
+            try:
+                from backend.app.services.intelligence.orchestrator import IntelligenceOrchestratorService
+
+                IntelligenceOrchestratorService(db, registry=self.registry).reconcile_active_runs()
+            except Exception as exc:
+                logger.warning("Intelligence run reconciliation skipped during recovery: %s", exc)
+            return summary
 
     def _build_context(self, db: Session, service: JobService, job: Job) -> JobContext:
         return JobContext(
@@ -191,7 +211,9 @@ class JobWorker:
                 duration_s,
                 cancelled.status,
             )
-            return self._detach_result(db, cancelled)
+            detached = self._detach_result(db, cancelled)
+            self._notify_intelligence_orchestrator(db, job_id)
+            return detached
 
         if result is not None and not isinstance(result, dict):
             result = {"output": result}
@@ -205,7 +227,9 @@ class JobWorker:
             duration_s,
             succeeded.status,
         )
-        return self._detach_result(db, succeeded)
+        detached = self._detach_result(db, succeeded)
+        self._notify_intelligence_orchestrator(db, job_id)
+        return detached
 
     def _finalize_exception(
         self,
@@ -233,7 +257,9 @@ class JobWorker:
                 duration_s,
                 cancelled.status,
             )
-            return self._detach_result(db, cancelled)
+            detached = self._detach_result(db, cancelled)
+            self._notify_intelligence_orchestrator(db, job_id)
+            return detached
 
         logger.exception("Unhandled error while executing job [%s] type=%s", job_id, job_type)
         failed = service.record_failure(
@@ -251,7 +277,9 @@ class JobWorker:
             duration_s,
             outcome,
         )
-        return self._detach_result(db, failed)
+        detached = self._detach_result(db, failed)
+        self._notify_intelligence_orchestrator(db, job_id)
+        return detached
 
     def run_once(self) -> Optional[Job]:
         """Claim and execute at most one eligible queued job synchronously."""
