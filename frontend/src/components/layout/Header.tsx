@@ -37,6 +37,8 @@ export const Header: React.FC<HeaderProps> = ({
         return "System Overview";
       case "repositories":
         return "Connected Repositories";
+      case "intelligence":
+        return "Repository Intelligence";
       case "analysis":
         return "Deterministic Analysis Engine";
       case "remediation":
