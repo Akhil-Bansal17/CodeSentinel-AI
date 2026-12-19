@@ -10,7 +10,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from backend.app.core.config import settings
-from backend.app.models.base import Base
+from backend.app.models import Base  # noqa: F401 - ensures all ORM tables are registered on Base.metadata
 
 config = context.config
 
