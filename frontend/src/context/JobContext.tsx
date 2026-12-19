@@ -118,6 +118,7 @@ export const JobProvider: React.FC<JobProviderProps> = ({
   const [lastCompletionVersionByType, setLastCompletionVersionByType] = useState<
     Record<string, number>
   >({});
+  const [jobUpdateVersion, setJobUpdateVersion] = useState<number>(0);
 
   const mountedRef = useRef<boolean>(true);
   const inFlightStatusPollRef = useRef<Set<string>>(new Set());
@@ -233,7 +234,33 @@ export const JobProvider: React.FC<JobProviderProps> = ({
       const rec = submissionToRecord(submission, payload);
       upsertJobs([rec]);
       setPollWarning(null);
+      setJobUpdateVersion((v) => v + 1);
       return rec;
+    },
+    [upsertJobs]
+  );
+
+  const registerJobIds = useCallback(
+    async (jobIds: string[]): Promise<void> => {
+      const missing = Array.from(new Set(jobIds)).filter(
+        (id) => typeof id === "string" && id.trim().length > 0 && !jobsMapRef.current[id]
+      );
+      if (missing.length === 0) return;
+
+      const settled = await Promise.all(
+        missing.map(async (id) => {
+          try {
+            return await jobService.getJob(id);
+          } catch {
+            return null;
+          }
+        })
+      );
+      if (!mountedRef.current) return;
+      const valid = settled.filter((j): j is JobRecord => j !== null);
+      if (valid.length > 0) {
+        upsertJobs(valid);
+      }
     },
     [upsertJobs]
   );
@@ -274,6 +301,7 @@ export const JobProvider: React.FC<JobProviderProps> = ({
               [activeJob.id]: mergeStatusSnapshot(prev[activeJob.id] || activeJob, snap),
             }));
           }
+          setJobUpdateVersion((v) => v + 1);
         } catch (err: unknown) {
           if (!mountedRef.current) return;
           setPollWarning(
@@ -403,9 +431,11 @@ export const JobProvider: React.FC<JobProviderProps> = ({
       isDrawerOpen,
       selectedJobId,
       lastCompletionVersionByType,
+      jobUpdateVersion,
       setDrawerOpen,
       setSelectedJobId,
       trackSubmission,
+      registerJobIds,
       refreshJobs,
       refreshJobDetail,
       requestCancellation,
@@ -423,7 +453,9 @@ export const JobProvider: React.FC<JobProviderProps> = ({
       isDrawerOpen,
       selectedJobId,
       lastCompletionVersionByType,
+      jobUpdateVersion,
       trackSubmission,
+      registerJobIds,
       refreshJobs,
       refreshJobDetail,
       requestCancellation,
