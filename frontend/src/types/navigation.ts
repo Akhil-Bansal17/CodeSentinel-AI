@@ -1,6 +1,7 @@
 export type NavigationTab =
   | "overview"
   | "repositories"
+  | "intelligence"
   | "analysis"
   | "remediation"
   | "cicd-audit"
