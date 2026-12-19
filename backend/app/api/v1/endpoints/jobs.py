@@ -195,4 +195,11 @@ def cancel_job(
     service = JobService(db)
     reason = request.reason if request else None
     job = service.request_cancellation(job_id, reason=reason)
+    if job.status == JobStatus.CANCELLED.value:
+        try:
+            from backend.app.services.intelligence.orchestrator import IntelligenceOrchestratorService
+
+            IntelligenceOrchestratorService(db).on_child_job_update(job.id)
+        except Exception:
+            db.rollback()
     return JobResponse.model_validate(job)
