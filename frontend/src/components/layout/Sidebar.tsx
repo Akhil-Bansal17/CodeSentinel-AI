@@ -10,6 +10,7 @@ import {
   ShieldCheck,
   Workflow,
   Circle,
+  Cpu,
 } from "lucide-react";
 import { NavigationItem, NavigationTab } from "../../types/navigation";
 import { HealthState } from "../../hooks/useHealth";
@@ -39,6 +40,7 @@ const NAV_SECTIONS: NavSection[] = [
   {
     title: "Code Intelligence",
     items: [
+      { id: "intelligence", label: "Intelligence" },
       { id: "analysis", label: "Analysis" },
       { id: "code-search", label: "Code Search" },
       { id: "ai-assistant", label: "AI Assistant" },
@@ -70,6 +72,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         return <LayoutDashboard className="w-4 h-4" aria-hidden="true" />;
       case "repositories":
         return <FolderGit2 className="w-4 h-4" aria-hidden="true" />;
+      case "intelligence":
+        return <Cpu className="w-4 h-4" aria-hidden="true" />;
       case "analysis":
         return <FileCode2 className="w-4 h-4" aria-hidden="true" />;
       case "remediation":
