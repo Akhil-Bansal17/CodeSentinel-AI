@@ -2,6 +2,7 @@ import React, { useCallback, useMemo, useState } from "react";
 import { AppShell } from "./components/layout/AppShell";
 import { OverviewPage } from "./pages/OverviewPage";
 import { RepositoriesPage } from "./pages/RepositoriesPage";
+import { RepositoryIntelligencePage } from "./pages/RepositoryIntelligencePage";
 import { AnalysisPage } from "./pages/AnalysisPage";
 import { RemediationPage } from "./pages/RemediationPage";
 import { CiCdAuditPage } from "./pages/CiCdAuditPage";
@@ -93,6 +94,24 @@ const AppContent: React.FC = () => {
             selectedRepoId={selectedRepoId}
             initialDetailTab={detailSubTab}
             onClearSelectedRepo={() => setSelectedRepoId(null)}
+          />
+        );
+      case "intelligence":
+        return (
+          <RepositoryIntelligencePage
+            initialRepoId={selectedRepoId}
+            onAnalyzeClick={() => setIsAddModalOpen(true)}
+            onNavigateDestination={(dest) => {
+              if (dest.repositoryId) {
+                setSelectedRepoId(dest.repositoryId);
+              }
+              if (dest.detailSubTab) {
+                setDetailSubTab(dest.detailSubTab);
+              }
+              if (dest.tab) {
+                setCurrentTab(dest.tab);
+              }
+            }}
           />
         );
       case "analysis":
