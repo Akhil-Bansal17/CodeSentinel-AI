@@ -21,7 +21,18 @@ from backend.app.schemas.intelligence import (
     IntelligenceRunSummaryResponse,
     IntelligenceStepResponse,
 )
+from backend.app.schemas.intelligence_domain import (
+    EngineeringEntitySchema,
+    EvidenceEntityReferenceSchema,
+    EvidenceProvenanceSchema,
+    NormalizedDomainSummarySchema,
+    NormalizedEntityListResponse,
+    NormalizedEvidenceListResponse,
+    NormalizedEvidenceSchema,
+    SourceLocationSchema,
+)
 from backend.app.services.intelligence.aggregator import IntelligenceAggregatorService
+from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
 from backend.app.services.intelligence.orchestrator import (
     IntelligenceOrchestratorService,
     calculate_intelligence_progress,
@@ -34,6 +45,10 @@ repo_intelligence_router = APIRouter(
 intelligence_router = APIRouter(
     prefix="/intelligence-runs",
     tags=["Repository Intelligence"],
+)
+snapshot_intelligence_domain_router = APIRouter(
+    prefix="/repositories/{repository_id}/snapshots/{snapshot_id}",
+    tags=["Intelligence Domain (Read-Only)"],
 )
 
 
@@ -216,3 +231,129 @@ def retry_intelligence_run(
         capabilities=request.capabilities if request else None,
     )
     return _serialize_detail(db, run)
+
+
+@intelligence_router.get(
+    "/{run_id}/normalized-domain",
+    response_model=NormalizedDomainSummarySchema,
+    summary="Read-only normalized domain overview for an intelligence run",
+)
+def get_run_normalized_domain(
+    run_id: str,
+    db: Session = Depends(get_db),
+) -> NormalizedDomainSummarySchema:
+    """Return read-only normalized entity/evidence counts bound to an intelligence run's snapshot."""
+    orchestrator = IntelligenceOrchestratorService(db)
+    run = orchestrator.get_run(run_id)
+    overview = IntelligenceAggregatorService(db).get_normalized_domain_overview(run)
+    return NormalizedDomainSummarySchema(**overview)
+
+
+@snapshot_intelligence_domain_router.get(
+    "/intelligence-domain",
+    response_model=NormalizedDomainSummarySchema,
+    summary="Read-only normalized domain summary for a repository snapshot",
+)
+def get_snapshot_normalized_domain(
+    repository_id: str,
+    snapshot_id: str,
+    db: Session = Depends(get_db),
+) -> NormalizedDomainSummarySchema:
+    """Return persisted normalized entity, evidence, and link counts for a snapshot."""
+    pipeline = IntelligenceNormalizationPipeline(db)
+    summary = pipeline.get_snapshot_summary(repository_id, snapshot_id)
+    return NormalizedDomainSummarySchema(**summary)
+
+
+@snapshot_intelligence_domain_router.get(
+    "/intelligence-entities",
+    response_model=NormalizedEntityListResponse,
+    summary="List persisted normalized engineering entities for a repository snapshot",
+)
+def list_snapshot_intelligence_entities(
+    repository_id: str,
+    snapshot_id: str,
+    entity_type: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> NormalizedEntityListResponse:
+    """List normalized engineering entities scoped strictly to repository and snapshot."""
+    pipeline = IntelligenceNormalizationPipeline(db)
+    pipeline.get_snapshot_summary(repository_id, snapshot_id)
+    items, total = pipeline.list_persisted_entities(
+        repository_id,
+        snapshot_id,
+        entity_type=entity_type,
+        page=page,
+        page_size=page_size,
+    )
+    return NormalizedEntityListResponse(
+        items=[EngineeringEntitySchema(**item.model_dump()) for item in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/intelligence-evidence",
+    response_model=NormalizedEvidenceListResponse,
+    summary="List persisted normalized evidence with provenance for a repository snapshot",
+)
+def list_snapshot_intelligence_evidence(
+    repository_id: str,
+    snapshot_id: str,
+    source_engine: Optional[str] = Query(default=None),
+    evidence_category: Optional[str] = Query(default=None),
+    entity_id: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> NormalizedEvidenceListResponse:
+    """List normalized evidence records scoped strictly to repository and snapshot."""
+    pipeline = IntelligenceNormalizationPipeline(db)
+    pipeline.get_snapshot_summary(repository_id, snapshot_id)
+    items, total = pipeline.list_persisted_evidence(
+        repository_id,
+        snapshot_id,
+        source_engine=source_engine,
+        evidence_category=evidence_category,
+        entity_id=entity_id,
+        page=page,
+        page_size=page_size,
+    )
+    serialized = [
+        NormalizedEvidenceSchema(
+            id=item.id,
+            evidence_key=item.evidence_key,
+            repository_id=item.repository_id,
+            snapshot_id=item.snapshot_id,
+            source_engine=item.source_engine.value,
+            source_record_type=item.source_record_type,
+            source_record_id=item.source_record_id,
+            evidence_category=item.evidence_category.value,
+            title=item.title,
+            description=item.description,
+            severity=item.severity.value if item.severity else None,
+            original_severity=item.original_severity,
+            severity_mapping_rule=item.severity_mapping_rule,
+            entity_references=[
+                EvidenceEntityReferenceSchema(**ref.model_dump())
+                for ref in item.entity_references
+            ],
+            location=SourceLocationSchema(**item.location.model_dump()) if item.location else None,
+            metadata=item.metadata,
+            provenance=EvidenceProvenanceSchema(**item.provenance.model_dump()),
+            source_created_at=item.source_created_at,
+            normalized_at=item.normalized_at,
+            schema_version=item.schema_version,
+        )
+        for item in items
+    ]
+    return NormalizedEvidenceListResponse(
+        items=serialized,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
