@@ -564,3 +564,69 @@ class IntelligenceAggregatorService:
             "dependency_module_links": dependency_module_links,
             "health_provenance": health_provenance,
         }
+
+    # ------------------------------------------------------------------
+    # Phase 5.1 Normalized Domain Extension (Backward-Compatible)
+    # ------------------------------------------------------------------
+
+    def normalize_run_domain(
+        self,
+        run: RepositoryIntelligenceRun,
+        *,
+        persist: bool = True,
+    ):
+        """Normalize persisted engine outputs linked to run into entities & evidence."""
+        from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
+
+        pipeline = IntelligenceNormalizationPipeline(self.db)
+        return pipeline.normalize_intelligence_run(run.id, persist=persist)
+
+    def get_normalized_domain_overview(
+        self,
+        run: RepositoryIntelligenceRun,
+    ) -> Dict[str, Any]:
+        """Return read-only normalized domain counts for run's repository & snapshot."""
+        from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
+
+        if not run.snapshot_id:
+            return {
+                "repository_id": run.repository_id,
+                "snapshot_id": "",
+                "entities_total": 0,
+                "evidence_total": 0,
+                "links_total": 0,
+                "entities_by_type": {},
+                "evidence_by_engine": {},
+                "evidence_by_category": {},
+            }
+
+        pipeline = IntelligenceNormalizationPipeline(self.db)
+        summary = pipeline.get_snapshot_summary(run.repository_id, run.snapshot_id)
+        if summary["entities_total"] > 0 or summary["evidence_total"] > 0:
+            return summary
+
+        # Side-effect-free on-demand extraction if normalized rows were not persisted yet
+        batch = pipeline.normalize_snapshot(
+            run.repository_id,
+            run.snapshot_id,
+            intelligence_run_id=run.id,
+            persist=False,
+        )
+        by_type: Dict[str, int] = {}
+        for ent in batch.entities:
+            by_type[ent.entity_type.value] = by_type.get(ent.entity_type.value, 0) + 1
+        by_engine: Dict[str, int] = {}
+        by_cat: Dict[str, int] = {}
+        for ev in batch.evidence:
+            by_engine[ev.source_engine.value] = by_engine.get(ev.source_engine.value, 0) + 1
+            by_cat[ev.evidence_category.value] = by_cat.get(ev.evidence_category.value, 0) + 1
+        return {
+            "repository_id": run.repository_id,
+            "snapshot_id": run.snapshot_id,
+            "entities_total": batch.entities_normalized,
+            "evidence_total": batch.evidence_normalized,
+            "links_total": batch.links_normalized,
+            "entities_by_type": by_type,
+            "evidence_by_engine": by_engine,
+            "evidence_by_category": by_cat,
+        }
