@@ -72,8 +72,9 @@ api_router.include_router(cicd.router, prefix="/cicd", tags=["CI/CD & Audits"])
 # Register CodeSentinel AI 2.0 Persistent Job Management endpoints under /api/v1/jobs
 api_router.include_router(jobs.router, prefix="/v1", tags=["Jobs"])
 
-# Register CodeSentinel AI 2.0 Phase 4 Repository Intelligence Orchestration endpoints under /api/v1
+# Register CodeSentinel AI 2.0 Phase 4 & Phase 5.1 Repository Intelligence endpoints under /api/v1
 api_router.include_router(intelligence.repo_intelligence_router, prefix="/v1")
 api_router.include_router(intelligence.intelligence_router, prefix="/v1")
+api_router.include_router(intelligence.snapshot_intelligence_domain_router, prefix="/v1")
 
 
