@@ -77,6 +77,16 @@ from .job import (
     JobSubmissionResponse,
     JobTypeInfoResponse,
 )
+from .intelligence_domain import (
+    EngineeringEntitySchema,
+    EvidenceEntityReferenceSchema,
+    EvidenceProvenanceSchema,
+    NormalizedDomainSummarySchema,
+    NormalizedEntityListResponse,
+    NormalizedEvidenceListResponse,
+    NormalizedEvidenceSchema,
+    SourceLocationSchema,
+)
 
 __all__ = [
     "ErrorDetail",
@@ -140,4 +150,12 @@ __all__ = [
     "JobListResponse",
     "JobSubmissionResponse",
     "JobTypeInfoResponse",
+    "SourceLocationSchema",
+    "EvidenceProvenanceSchema",
+    "EngineeringEntitySchema",
+    "EvidenceEntityReferenceSchema",
+    "NormalizedEvidenceSchema",
+    "NormalizedDomainSummarySchema",
+    "NormalizedEntityListResponse",
+    "NormalizedEvidenceListResponse",
 ]
