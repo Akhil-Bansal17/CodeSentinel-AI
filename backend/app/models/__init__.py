@@ -34,6 +34,12 @@ from backend.app.models.intelligence import (
     TERMINAL_STEP_STATUSES,
     VALID_INTELLIGENCE_TRANSITIONS,
 )
+from backend.app.models.intelligence_domain import (
+    IntelligenceEntity,
+    IntelligenceEvidence,
+    IntelligenceEvidenceEntity,
+    REPOSITORY_SCOPE_SENTINEL,
+)
 
 __all__ = [
     "Base",
@@ -69,4 +75,8 @@ __all__ = [
     "TERMINAL_INTELLIGENCE_STATUSES",
     "TERMINAL_STEP_STATUSES",
     "VALID_INTELLIGENCE_TRANSITIONS",
+    "IntelligenceEntity",
+    "IntelligenceEvidence",
+    "IntelligenceEvidenceEntity",
+    "REPOSITORY_SCOPE_SENTINEL",
 ]
