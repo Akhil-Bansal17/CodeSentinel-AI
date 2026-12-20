@@ -1,17 +1,61 @@
-"""Repository Intelligence orchestration and cross-engine aggregation services."""
+"""Repository Intelligence Orchestration & Normalized Domain Layer (Phases 4 & 5.1)."""
 
 from backend.app.services.intelligence.aggregator import IntelligenceAggregatorService
+from backend.app.services.intelligence.contracts import (
+    AdapterExtractionResult,
+    ENTITY_SCOPE_REPOSITORY,
+    EntityReferenceRole,
+    EntityType,
+    EvidenceCategory,
+    EvidenceEntityLinkContract,
+    EvidenceProvenanceContract,
+    INTELLIGENCE_DOMAIN_SCHEMA_VERSION,
+    NORMALIZER_VERSION,
+    NormalizationBatchResult,
+    NormalizedEntityContract,
+    NormalizedEvidenceContract,
+    NormalizedSeverity,
+    ProvenanceLinkStatus,
+    RejectedRecordDetail,
+    SourceEngine,
+    SourceLocationContract,
+)
+from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
+    CapabilitySpec,
     DEFAULT_INTELLIGENCE_CAPABILITIES,
     IntelligenceOrchestratorService,
+    MAX_CONCURRENT_SCHEDULED_STEPS_PER_RUN,
+    calculate_intelligence_progress,
 )
 
 __all__ = [
+    "AdapterExtractionResult",
     "ALL_INTELLIGENCE_CAPABILITIES",
     "CAPABILITY_SPECS",
+    "CapabilitySpec",
     "DEFAULT_INTELLIGENCE_CAPABILITIES",
+    "ENTITY_SCOPE_REPOSITORY",
+    "EntityReferenceRole",
+    "EntityType",
+    "EvidenceCategory",
+    "EvidenceEntityLinkContract",
+    "EvidenceProvenanceContract",
+    "INTELLIGENCE_DOMAIN_SCHEMA_VERSION",
     "IntelligenceAggregatorService",
+    "IntelligenceNormalizationPipeline",
     "IntelligenceOrchestratorService",
+    "MAX_CONCURRENT_SCHEDULED_STEPS_PER_RUN",
+    "NORMALIZER_VERSION",
+    "NormalizationBatchResult",
+    "NormalizedEntityContract",
+    "NormalizedEvidenceContract",
+    "NormalizedSeverity",
+    "ProvenanceLinkStatus",
+    "RejectedRecordDetail",
+    "SourceEngine",
+    "SourceLocationContract",
+    "calculate_intelligence_progress",
 ]
