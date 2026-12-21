@@ -281,6 +281,22 @@ describe("Phase 4 Repository Intelligence UI", () => {
   beforeEach(() => {
     window.sessionStorage.clear();
     vi.restoreAllMocks();
+    vi.spyOn(intelligenceService, "listRunCorrelations").mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_groups: 0,
+        obsolete_groups: 0,
+        contextual_groups: 0,
+        strong_groups: 0,
+        groups_by_type: {},
+        groups_by_confidence_tier: {},
+      },
+    });
   });
 
   afterEach(() => {
@@ -555,5 +571,136 @@ describe("Phase 4 Repository Intelligence UI", () => {
       await Promise.resolve();
     });
     expect(screen.getAllByText(/100%/i).length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("displays verified vs contextual correlation groups, filters by type/engine, and inspects factor breakdown", async () => {
+    vi.spyOn(jobService, "listJobs").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 25 });
+    const detail = makeDetail({ id: "intel-corr-1" });
+    vi.spyOn(intelligenceService, "listIntelligenceRuns").mockResolvedValue({
+      items: [detail],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    });
+    vi.spyOn(intelligenceService, "getIntelligenceRun").mockResolvedValue(detail);
+
+    const corrSpy = vi.spyOn(intelligenceService, "listRunCorrelations").mockResolvedValue({
+      items: [
+        {
+          id: "cg-1",
+          repository_id: "repo-intel-1",
+          snapshot_id: "snap-1",
+          intelligence_run_id: "intel-corr-1",
+          correlation_key: "a".repeat(64),
+          correlation_type: "dependency_to_source",
+          title: "Dependency Exposure: pypi:urllib3@1.26.4",
+          status: "active",
+          is_contextual: false,
+          confidence: 0.89,
+          confidence_tier: "high",
+          confidence_method: "deterministic_weighted_factors_v1",
+          confidence_factors: {
+            entity_identity_strength: 0.25,
+            relationship_verification: 0.24,
+            provenance_reliability: 0.15,
+          },
+          explanation: "Verified vulnerability for pypi:urllib3@1.26.4 correlates with 1 importing module.",
+          limitations: "Establishes import exposure; static reachability of vulnerable API is not proven.",
+          rule_id: "CORR-RULE-B",
+          rule_version: "1.0.0",
+          source_engines: ["dependency_analysis", "static_analysis"],
+          evidence_count: 2,
+          entity_count: 2,
+          metadata: {},
+          last_evaluated_at: "2026-12-21T12:00:00Z",
+          created_at: "2026-12-21T12:00:00Z",
+          updated_at: "2026-12-21T12:00:00Z",
+          memberships: [
+            {
+              id: "cm-1",
+              correlation_group_id: "cg-1",
+              evidence_id: "ev-1",
+              entity_id: "ent-1",
+              relationship_role: "importing_module",
+              relationship_explanation: "src/auth.py imports urllib3 at line 3.",
+              provenance_reference: { source_engine: "static_analysis" },
+              status: "active",
+              evidence_title: "Use of eval()",
+              evidence_category: "static_finding",
+              source_engine: "static_analysis",
+              severity: "high",
+              original_severity: "HIGH",
+              location: { file_path: "src/auth.py", start_line: 12 },
+              entity_type: "module",
+              entity_display_name: "src/auth.py",
+              entity_canonical_key: "module:src/auth.py",
+              entity_normalized_path: "src/auth.py",
+            },
+          ],
+        },
+        {
+          id: "cg-2",
+          repository_id: "repo-intel-1",
+          snapshot_id: "snap-1",
+          intelligence_run_id: "intel-corr-1",
+          correlation_key: "b".repeat(64),
+          correlation_type: "contextual_file_association",
+          title: "Contextual Co-Location: src/helpers.py",
+          status: "active",
+          is_contextual: true,
+          confidence: 0.39,
+          confidence_tier: "low",
+          confidence_method: "deterministic_weighted_factors_v1",
+          confidence_factors: { entity_identity_strength: 0.08 },
+          explanation: "Contextual association only: findings co-occur in src/helpers.py.",
+          limitations: "Weak contextual co-location only: does not establish a shared root cause.",
+          rule_id: "CORR-RULE-E",
+          rule_version: "1.0.0",
+          source_engines: ["static_analysis"],
+          evidence_count: 2,
+          entity_count: 1,
+          metadata: {},
+          last_evaluated_at: "2026-12-21T12:00:00Z",
+          created_at: "2026-12-21T12:00:00Z",
+          updated_at: "2026-12-21T12:00:00Z",
+          memberships: [],
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_groups: 2,
+        obsolete_groups: 0,
+        contextual_groups: 1,
+        strong_groups: 1,
+        groups_by_type: { dependency_to_source: 1, contextual_file_association: 1 },
+        groups_by_confidence_tier: { high: 1, low: 1 },
+      },
+    });
+
+    const navSpy = vi.fn();
+    render(
+      <JobProvider pollIntervalMs={0}>
+        <RepositoryIntelligenceView repository={sampleRepo} onNavigateDestination={navSpy} />
+      </JobProvider>
+    );
+
+    expect(await screen.findByText(/Cross-Engine Correlations/i)).toBeInTheDocument();
+    const matchedDeps = await screen.findAllByText(/Dependency Exposure: pypi:urllib3@1.26.4/i);
+    expect(matchedDeps.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Contextual • 39%/i)).toBeInTheDocument();
+    expect(screen.getByText(/HIGH • 89%/i)).toBeInTheDocument();
+    expect(screen.getByText(/Static reachability of vulnerable API is not proven/i)).toBeInTheDocument();
+    expect(screen.getByText(/Verified Links: 1/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Filter by correlation type/i), {
+      target: { value: "dependency_to_source" },
+    });
+    await waitFor(() =>
+      expect(corrSpy).toHaveBeenCalledWith("intel-corr-1", expect.objectContaining({ correlationType: "dependency_to_source" }))
+    );
   });
 });
