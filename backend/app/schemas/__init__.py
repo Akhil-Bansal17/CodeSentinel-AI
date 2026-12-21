@@ -87,6 +87,12 @@ from .intelligence_domain import (
     NormalizedEvidenceSchema,
     SourceLocationSchema,
 )
+from .correlation import (
+    CorrelationGroupResponse,
+    CorrelationListResponse,
+    CorrelationMembershipResponse,
+    CorrelationSummaryResponse,
+)
 
 __all__ = [
     "ErrorDetail",
@@ -158,4 +164,8 @@ __all__ = [
     "NormalizedDomainSummarySchema",
     "NormalizedEntityListResponse",
     "NormalizedEvidenceListResponse",
+    "CorrelationMembershipResponse",
+    "CorrelationGroupResponse",
+    "CorrelationSummaryResponse",
+    "CorrelationListResponse",
 ]
