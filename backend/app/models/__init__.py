@@ -40,6 +40,10 @@ from backend.app.models.intelligence_domain import (
     IntelligenceEvidenceEntity,
     REPOSITORY_SCOPE_SENTINEL,
 )
+from backend.app.models.correlation import (
+    CorrelationGroup,
+    CorrelationMembership,
+)
 
 __all__ = [
     "Base",
@@ -79,4 +83,6 @@ __all__ = [
     "IntelligenceEvidence",
     "IntelligenceEvidenceEntity",
     "REPOSITORY_SCOPE_SENTINEL",
+    "CorrelationGroup",
+    "CorrelationMembership",
 ]
