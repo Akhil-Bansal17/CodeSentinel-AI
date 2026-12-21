@@ -758,9 +758,66 @@ class IntelligenceOrchestratorService:
             except Exception as exc:
                 logger.warning("Summary aggregation skipped for intelligence run [%s]: %s", run.id, exc)
 
+        target_terminal_status = run.status
+        should_materialize = (
+            not (any_active or any_pending)
+            and bool(run.snapshot_id)
+            and target_terminal_status in {
+                IntelligenceRunStatus.SUCCEEDED.value,
+                IntelligenceRunStatus.PARTIALLY_SUCCEEDED.value,
+            }
+        )
         run.updated_at = now
-        self.db.commit()
-        return self.get_run(run.id)
+
+        if should_materialize:
+            target_progress = run.progress_percent
+            target_error_code = run.error_code
+            target_error_summary = run.error_summary
+            target_completed_at = run.completed_at
+            run.status = IntelligenceRunStatus.RUNNING.value
+            run.current_stage = "correlating_intelligence"
+            run.completed_at = None
+            self.db.commit()
+
+            self._materialize_domain_and_correlations(run_id)
+
+            final_run = self._lock_and_load_run(run_id)
+            final_run.status = target_terminal_status
+            final_run.current_stage = target_terminal_status
+            final_run.progress_percent = target_progress
+            final_run.error_code = target_error_code
+            final_run.error_summary = target_error_summary
+            final_run.completed_at = target_completed_at
+            final_run.active_dedup_key = None
+            final_run.updated_at = datetime.now(timezone.utc)
+            self.db.commit()
+        else:
+            self.db.commit()
+
+        return self.get_run(run_id)
+
+    def _materialize_domain_and_correlations(self, run_id: str) -> None:
+        """Best-effort Phase 5.1 normalization & Phase 5.2 correlation after run settlement."""
+        try:
+            from backend.app.services.intelligence.correlation_engine import CorrelationEngine
+            from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
+
+            IntelligenceNormalizationPipeline(self.db).normalize_intelligence_run(
+                run_id, persist=True
+            )
+            CorrelationEngine(self.db).correlate_intelligence_run(
+                run_id, persist=True
+            )
+        except Exception as exc:
+            logger.warning(
+                "Normalized domain/correlation materialization skipped for run [%s]: %s",
+                run_id,
+                exc,
+            )
+            try:
+                self.db.rollback()
+            except Exception:
+                pass
 
     def on_child_job_update(self, job_id: str) -> Optional[RepositoryIntelligenceRun]:
         """Reconcile any parent intelligence run linked to child job_id."""
