@@ -21,6 +21,24 @@ from backend.app.services.intelligence.contracts import (
     SourceLocationContract,
 )
 from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
+from backend.app.services.intelligence.correlation_contracts import (
+    ConfidenceAssessment,
+    ConfidenceTier,
+    CorrelationExecutionResult,
+    CorrelationGroupDraft,
+    CorrelationMembershipDraft,
+    CorrelationMembershipRole,
+    CorrelationRuleDefinition,
+    CorrelationStatus,
+    CorrelationType,
+)
+from backend.app.services.intelligence.correlation_confidence import CorrelationConfidenceService
+from backend.app.services.intelligence.correlation_engine import CorrelationEngine
+from backend.app.services.intelligence.correlation_rules import (
+    CorrelationRule,
+    CorrelationRuleRegistry,
+    DEFAULT_CORRELATION_RULE_REGISTRY,
+)
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
@@ -58,4 +76,18 @@ __all__ = [
     "SourceEngine",
     "SourceLocationContract",
     "calculate_intelligence_progress",
+    "ConfidenceAssessment",
+    "ConfidenceTier",
+    "CorrelationConfidenceService",
+    "CorrelationEngine",
+    "CorrelationExecutionResult",
+    "CorrelationGroupDraft",
+    "CorrelationMembershipDraft",
+    "CorrelationMembershipRole",
+    "CorrelationRule",
+    "CorrelationRuleDefinition",
+    "CorrelationRuleRegistry",
+    "CorrelationStatus",
+    "CorrelationType",
+    "DEFAULT_CORRELATION_RULE_REGISTRY",
 ]
