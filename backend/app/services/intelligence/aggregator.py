@@ -630,3 +630,74 @@ class IntelligenceAggregatorService:
             "evidence_by_engine": by_engine,
             "evidence_by_category": by_cat,
         }
+
+    # ------------------------------------------------------------------
+    # Phase 5.2 Cross-Engine Correlation Extension (Read-Only / Explicit)
+    # ------------------------------------------------------------------
+
+    def correlate_run(
+        self,
+        run: RepositoryIntelligenceRun,
+        *,
+        persist: bool = True,
+    ):
+        """Evaluate deterministic Phase 5.2 cross-engine correlations for run's snapshot."""
+        from backend.app.services.intelligence.correlation_engine import CorrelationEngine
+
+        return CorrelationEngine(self.db).correlate_intelligence_run(
+            run.id, persist=persist
+        )
+
+    def get_run_correlations(
+        self,
+        run: RepositoryIntelligenceRun,
+        *,
+        correlation_type: Optional[str] = None,
+        source_engine: Optional[str] = None,
+        min_confidence: Optional[float] = None,
+        status: Optional[str] = "active",
+        is_contextual: Optional[bool] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """List persisted correlations for run's repository & snapshot safely."""
+        from backend.app.services.intelligence.correlation_engine import CorrelationEngine
+
+        if not run.snapshot_id:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "summary": {
+                    "repository_id": run.repository_id,
+                    "snapshot_id": "",
+                    "active_groups": 0,
+                    "obsolete_groups": 0,
+                    "contextual_groups": 0,
+                    "strong_groups": 0,
+                    "groups_by_type": {},
+                    "groups_by_confidence_tier": {},
+                },
+            }
+
+        engine = CorrelationEngine(self.db)
+        items, total = engine.list_correlations(
+            run.repository_id,
+            run.snapshot_id,
+            correlation_type=correlation_type,
+            source_engine=source_engine,
+            min_confidence=min_confidence,
+            status=status,
+            is_contextual=is_contextual,
+            page=page,
+            page_size=page_size,
+        )
+        summary = engine.get_correlation_summary(run.repository_id, run.snapshot_id)
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": summary,
+        }
