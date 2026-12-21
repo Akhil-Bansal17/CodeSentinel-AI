@@ -31,7 +31,14 @@ from backend.app.schemas.intelligence_domain import (
     NormalizedEvidenceSchema,
     SourceLocationSchema,
 )
+from backend.app.schemas.correlation import (
+    CorrelationGroupResponse,
+    CorrelationListResponse,
+    CorrelationMembershipResponse,
+    CorrelationSummaryResponse,
+)
 from backend.app.services.intelligence.aggregator import IntelligenceAggregatorService
+from backend.app.services.intelligence.correlation_engine import CorrelationEngine
 from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
 from backend.app.services.intelligence.orchestrator import (
     IntelligenceOrchestratorService,
@@ -356,4 +363,131 @@ def list_snapshot_intelligence_evidence(
         total=total,
         page=page,
         page_size=page_size,
+    )
+
+
+def _to_correlation_group_response(item: dict) -> CorrelationGroupResponse:
+    return CorrelationGroupResponse(
+        id=item["id"],
+        repository_id=item["repository_id"],
+        snapshot_id=item["snapshot_id"],
+        intelligence_run_id=item.get("intelligence_run_id"),
+        correlation_key=item["correlation_key"],
+        correlation_type=item["correlation_type"],
+        title=item["title"],
+        status=item["status"],
+        is_contextual=item["is_contextual"],
+        confidence=item["confidence"],
+        confidence_tier=item["confidence_tier"],
+        confidence_method=item["confidence_method"],
+        confidence_factors=item.get("confidence_factors") or {},
+        explanation=item["explanation"],
+        limitations=item["limitations"],
+        rule_id=item["rule_id"],
+        rule_version=item["rule_version"],
+        source_engines=item.get("source_engines") or [],
+        evidence_count=item["evidence_count"],
+        entity_count=item["entity_count"],
+        metadata=item.get("metadata") or {},
+        last_evaluated_at=item["last_evaluated_at"],
+        created_at=item["created_at"],
+        updated_at=item["updated_at"],
+        memberships=[
+            CorrelationMembershipResponse(**m) for m in (item.get("memberships") or [])
+        ],
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/correlations",
+    response_model=CorrelationListResponse,
+    summary="List cross-engine correlation groups for a repository snapshot",
+)
+def list_snapshot_correlations(
+    repository_id: str,
+    snapshot_id: str,
+    correlation_type: Optional[str] = Query(default=None),
+    source_engine: Optional[str] = Query(default=None),
+    min_confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    status_filter: Optional[str] = Query(default="active", alias="status"),
+    is_contextual: Optional[bool] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> CorrelationListResponse:
+    """List verified Cross-Engine CorrelationGroups scoped strictly to repository and snapshot."""
+    engine = CorrelationEngine(db)
+    items, total = engine.list_correlations(
+        repository_id,
+        snapshot_id,
+        correlation_type=correlation_type,
+        source_engine=source_engine,
+        min_confidence=min_confidence,
+        status=status_filter,
+        is_contextual=is_contextual,
+        page=page,
+        page_size=page_size,
+    )
+    summary = engine.get_correlation_summary(repository_id, snapshot_id)
+    return CorrelationListResponse(
+        items=[_to_correlation_group_response(i) for i in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+        summary=CorrelationSummaryResponse(**summary),
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/correlations/{correlation_id}",
+    response_model=CorrelationGroupResponse,
+    summary="Retrieve detailed cross-engine correlation group with memberships",
+)
+def get_snapshot_correlation_detail(
+    repository_id: str,
+    snapshot_id: str,
+    correlation_id: str,
+    db: Session = Depends(get_db),
+) -> CorrelationGroupResponse:
+    """Return a single CorrelationGroup strictly validated against repository and snapshot."""
+    engine = CorrelationEngine(db)
+    item = engine.get_correlation(repository_id, snapshot_id, correlation_id)
+    return _to_correlation_group_response(item)
+
+
+@intelligence_router.get(
+    "/{run_id}/correlations",
+    response_model=CorrelationListResponse,
+    summary="List cross-engine correlation groups for an intelligence run's snapshot",
+)
+def list_intelligence_run_correlations(
+    run_id: str,
+    correlation_type: Optional[str] = Query(default=None),
+    source_engine: Optional[str] = Query(default=None),
+    min_confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    status_filter: Optional[str] = Query(default="active", alias="status"),
+    is_contextual: Optional[bool] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> CorrelationListResponse:
+    """List verified Cross-Engine CorrelationGroups associated with an intelligence run."""
+    orchestrator = IntelligenceOrchestratorService(db)
+    run = orchestrator.get_run(run_id)
+    result = IntelligenceAggregatorService(db).get_run_correlations(
+        run,
+        correlation_type=correlation_type,
+        source_engine=source_engine,
+        min_confidence=min_confidence,
+        status=status_filter,
+        is_contextual=is_contextual,
+        page=page,
+        page_size=page_size,
+    )
+    return CorrelationListResponse(
+        items=[_to_correlation_group_response(i) for i in result["items"]],
+        total=result["total"],
+        page=result["page"],
+        page_size=result["page_size"],
+        summary=CorrelationSummaryResponse(**result["summary"]),
     )
