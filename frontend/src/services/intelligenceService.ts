@@ -5,6 +5,10 @@ import {
   IntelligenceRunListResponse,
   IntelligenceRunStatus,
 } from "../types/intelligence";
+import {
+  CorrelationGroup,
+  CorrelationListResponse,
+} from "../types/correlation";
 
 export const intelligenceService = {
   /** Start a coordinated multi-engine Repository Intelligence assessment (202 Accepted). */
@@ -69,6 +73,68 @@ export const intelligenceService = {
         method: "POST",
         body: JSON.stringify(capabilities ? { capabilities } : {}),
       }
+    );
+  },
+
+  /** List cross-engine correlation groups associated with an intelligence run's snapshot. */
+  async listRunCorrelations(
+    runId: string,
+    params?: {
+      correlationType?: string;
+      sourceEngine?: string;
+      minConfidence?: number;
+      status?: string;
+      isContextual?: boolean;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<CorrelationListResponse> {
+    const query = new URLSearchParams();
+    if (params?.correlationType) query.set("correlation_type", params.correlationType);
+    if (params?.sourceEngine) query.set("source_engine", params.sourceEngine);
+    if (params?.minConfidence !== undefined) query.set("min_confidence", String(params.minConfidence));
+    if (params?.status) query.set("status", params.status);
+    if (params?.isContextual !== undefined) query.set("is_contextual", String(params.isContextual));
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<CorrelationListResponse>(
+      `/v1/intelligence-runs/${encodeURIComponent(runId)}/correlations?${query.toString()}`
+    );
+  },
+
+  /** List verified correlation groups strictly scoped to repository and snapshot. */
+  async listSnapshotCorrelations(
+    repositoryId: string,
+    snapshotId: string,
+    params?: {
+      correlationType?: string;
+      sourceEngine?: string;
+      minConfidence?: number;
+      status?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<CorrelationListResponse> {
+    const query = new URLSearchParams();
+    if (params?.correlationType) query.set("correlation_type", params.correlationType);
+    if (params?.sourceEngine) query.set("source_engine", params.sourceEngine);
+    if (params?.minConfidence !== undefined) query.set("min_confidence", String(params.minConfidence));
+    if (params?.status) query.set("status", params.status);
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<CorrelationListResponse>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/correlations?${query.toString()}`
+    );
+  },
+
+  /** Fetch one detailed correlation group scoped to repository and snapshot. */
+  async getSnapshotCorrelationDetail(
+    repositoryId: string,
+    snapshotId: string,
+    correlationId: string
+  ): Promise<CorrelationGroup> {
+    return request<CorrelationGroup>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/correlations/${encodeURIComponent(correlationId)}`
     );
   },
 };
