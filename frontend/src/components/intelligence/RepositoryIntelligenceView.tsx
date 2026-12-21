@@ -41,6 +41,7 @@ import { Card } from "../common/Card";
 import { LoadingSpinner } from "../common/LoadingSpinner";
 import { EmptyState } from "../common/EmptyState";
 import { ErrorState } from "../common/ErrorState";
+import { CorrelationPanel } from "./CorrelationPanel";
 import { cn, formatDate } from "../../lib/utils";
 import { RepositoryDetailTab } from "../repository/RepositoryDetailView";
 
@@ -883,6 +884,13 @@ export const RepositoryIntelligenceView: React.FC<RepositoryIntelligenceViewProp
                 )}
               </Card>
             )}
+
+          {/* Phase 5.2 Deterministic Cross-Engine Correlations */}
+          <CorrelationPanel
+            repositoryId={repository.id}
+            runId={selectedDetail.id}
+            onNavigateDestination={onNavigateDestination}
+          />
 
           {/* Run History */}
           {runs.length > 0 && (
