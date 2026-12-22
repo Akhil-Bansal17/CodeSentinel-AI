@@ -297,6 +297,22 @@ describe("Phase 4 Repository Intelligence UI", () => {
         groups_by_confidence_tier: {},
       },
     });
+    vi.spyOn(intelligenceService, "listRunRootCauses").mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_candidates: 0,
+        obsolete_candidates: 0,
+        rejected_candidates: 0,
+        candidates_by_type: {},
+        candidates_by_confidence_tier: {},
+        candidates_by_verification_status: {},
+      },
+    });
   });
 
   afterEach(() => {
@@ -701,6 +717,209 @@ describe("Phase 4 Repository Intelligence UI", () => {
     });
     await waitFor(() =>
       expect(corrSpy).toHaveBeenCalledWith("intel-corr-1", expect.objectContaining({ correlationType: "dependency_to_source" }))
+    );
+  });
+
+  it("renders Phase 5.3 Root Cause Analysis candidates, reasoning chains, contradictions, alternatives, graph layers, and filters", async () => {
+    vi.spyOn(jobService, "listJobs").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 25 });
+    const detail = makeDetail({ id: "intel-rca-1" });
+    vi.spyOn(intelligenceService, "listIntelligenceRuns").mockResolvedValue({
+      items: [detail as IntelligenceRunSummary],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    });
+    vi.spyOn(intelligenceService, "getIntelligenceRun").mockResolvedValue(detail);
+    const rcaSpy = vi.spyOn(intelligenceService, "listRunRootCauses").mockResolvedValue({
+      items: [
+        {
+          id: "rca-1",
+          repository_id: "repo-intel-1",
+          snapshot_id: "snap-1",
+          intelligence_run_id: "intel-rca-1",
+          correlation_group_id: "cg-1",
+          correlation_group_ids: ["cg-1"],
+          candidate_key: "r".repeat(64),
+          candidate_type: "dependency_origin",
+          title: "Vulnerable dependency candidate: pypi:urllib3@1.26.4",
+          description: "Investigated vulnerable dependency imported by internal modules.",
+          status: "under_investigation",
+          verification_status: "contradicted",
+          confidence_score: 0.61,
+          confidence_tier: "moderate",
+          confidence_method: "rca_evidence_weighted_v1",
+          confidence_factors: { independent_support: 0.48, contradiction_penalty: -0.18 },
+          reasoning_summary: "urllib3 vulnerability is imported by src/auth.py while contradicting health signals exist.",
+          evidence_chain: [
+            {
+              step_order: 1,
+              step_kind: "observed",
+              statement: "Observed advisory GHSA-req-1 on urllib3.",
+              evidence_ids: ["ev-vuln-1"],
+              entity_ids: ["ent-dep-1"],
+              rule_id: "RCA-RULE-A",
+            },
+            {
+              step_order: 2,
+              step_kind: "verified_structure",
+              statement: "Architecture graph confirms import edge from src/auth.py.",
+              evidence_ids: [],
+              entity_ids: ["ent-mod-1"],
+              rule_id: "RCA-RULE-A",
+            },
+            {
+              step_order: 3,
+              step_kind: "inferred_hypothesis",
+              statement: "Hypothesized exposure propagates through src/auth.py.",
+              evidence_ids: ["ev-vuln-1"],
+              entity_ids: ["ent-dep-1"],
+              rule_id: "RCA-RULE-A",
+            },
+          ],
+          alternative_hypotheses: [
+            {
+              hypothesis_id: "alt-1",
+              title: "Vulnerable dependency code path may not be reachable at runtime",
+              description: "Module imports package, but vulnerable symbols may remain unused.",
+              supporting_evidence_ids: ["ev-vuln-1"],
+              contradicting_evidence_ids: [],
+              relative_support: "plausible",
+              distinguishing_evidence_needed: "Call-graph reachability proof.",
+            },
+          ],
+          causal_graph: {
+            nodes: [
+              { node_id: "entity:ent-mod-1", node_type: "entity", label: "src/auth.py", metadata: {} },
+              { node_id: "entity:ent-dep-1", node_type: "entity", label: "urllib3", metadata: {} },
+              { node_id: "hypothesis:rca-1", node_type: "hypothesis", label: "Dependency Origin Hypothesis", metadata: {} },
+            ],
+            verified_relationships: [
+              {
+                source_node_id: "entity:ent-mod-1",
+                target_node_id: "entity:ent-dep-1",
+                relationship_class: "verified_relationship",
+                relationship_type: "imports",
+                description: "Verified AST import edge",
+                supporting_evidence_ids: [],
+                contradicting_evidence_ids: [],
+                rule_id: null,
+                confidence_assessment: null,
+                verification_status: null,
+              },
+            ],
+            evidence_associations: [],
+            hypothesized_causal_relationships: [
+              {
+                source_node_id: "hypothesis:rca-1",
+                target_node_id: "entity:ent-mod-1",
+                relationship_class: "hypothesized_causal",
+                relationship_type: "hypothesized_exposure",
+                description: "Hypothesized exposure edge",
+                supporting_evidence_ids: ["ev-vuln-1"],
+                contradicting_evidence_ids: [],
+                rule_id: "RCA-RULE-A",
+                confidence_assessment: 0.61,
+                verification_status: "contradicted",
+              },
+            ],
+            traversal_depth_limit: 3,
+            truncated: false,
+          },
+          missing_evidence: ["Static call-graph reachability trace is not computed."],
+          limitations: "Static analysis and manifest metadata do not prove runtime exploitability.",
+          rule_id: "RCA-RULE-A",
+          rule_version: "1.0.0",
+          supporting_evidence_count: 1,
+          contradicting_evidence_count: 1,
+          metadata: {},
+          last_evaluated_at: "2026-12-22T12:00:00Z",
+          created_at: "2026-12-22T12:00:00Z",
+          updated_at: "2026-12-22T12:00:00Z",
+          evidence_items: [
+            {
+              id: "rce-1",
+              root_cause_candidate_id: "rca-1",
+              evidence_id: "ev-vuln-1",
+              entity_id: "ent-dep-1",
+              evidence_role: "primary_support",
+              support_strength: 0.9,
+              is_independent: true,
+              explanation: "Dependency vulnerability GHSA-req-1 affects urllib3.",
+              provenance_reference: {},
+              status: "active",
+              evidence_title: "CVE in urllib3",
+              evidence_category: "dependency_vulnerability",
+              source_engine: "dependency_analysis",
+              severity: "high",
+              original_severity: "HIGH",
+              location: null,
+              entity_type: "dependency",
+              entity_display_name: "urllib3",
+              entity_canonical_key: "dependency:pypi:urllib3@1.26.4",
+            },
+            {
+              id: "rce-2",
+              root_cause_candidate_id: "rca-1",
+              evidence_id: "ev-contra-1",
+              entity_id: null,
+              evidence_role: "contradicting",
+              support_strength: 0.85,
+              is_independent: true,
+              explanation: "Security dimension health score reported >= 95.",
+              provenance_reference: {},
+              status: "active",
+              evidence_title: "High security health dimension",
+              evidence_category: "health_score",
+              source_engine: "codebase_health",
+              severity: "info",
+              original_severity: "INFO",
+              location: null,
+              entity_type: null,
+              entity_display_name: null,
+              entity_canonical_key: null,
+            },
+          ],
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_candidates: 1,
+        obsolete_candidates: 0,
+        rejected_candidates: 0,
+        candidates_by_type: { dependency_origin: 1 },
+        candidates_by_confidence_tier: { moderate: 1 },
+        candidates_by_verification_status: { contradicted: 1 },
+      },
+    });
+
+    render(
+      <JobProvider pollIntervalMs={0}>
+        <RepositoryIntelligenceView repository={sampleRepo} />
+      </JobProvider>
+    );
+
+    expect(await screen.findByText(/Root Cause Analysis Candidates/i)).toBeInTheDocument();
+    const titles = await screen.findAllByText(/Vulnerable dependency candidate: pypi:urllib3@1\.26\.4/i);
+    expect(titles.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Inspectable Reasoning Chain/i)).toBeInTheDocument();
+    expect(screen.getByText(/Contradicting Evidence \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Competing Alternative Hypotheses/i)).toBeInTheDocument();
+    expect(screen.getByText(/Verified Structural Relationships \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Hypothesized Causal Edges — Unconfirmed \(1\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Static call-graph reachability trace is not computed\./i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Filter by root cause type/i), {
+      target: { value: "dependency_origin" },
+    });
+    await waitFor(() =>
+      expect(rcaSpy).toHaveBeenCalledWith(
+        "intel-rca-1",
+        expect.objectContaining({ candidateType: "dependency_origin" })
+      )
     );
   });
 });
