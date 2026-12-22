@@ -39,6 +39,32 @@ from backend.app.services.intelligence.correlation_rules import (
     CorrelationRuleRegistry,
     DEFAULT_CORRELATION_RULE_REGISTRY,
 )
+from backend.app.services.intelligence.causal_graph import CausalEvidenceGraphBuilder
+from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
+from backend.app.services.intelligence.rca_confidence import RootCauseConfidenceService
+from backend.app.services.intelligence.rca_contracts import (
+    AlternativeHypothesisItem,
+    CausalEvidenceGraphSnapshot,
+    CausalGraphEdge,
+    CausalGraphNode,
+    CausalGraphRelationshipClass,
+    EvidenceChainStep,
+    RCAConfidenceAssessment,
+    RCAConfidenceTier,
+    RootCauseCandidateDraft,
+    RootCauseCandidateType,
+    RootCauseEvidenceDraft,
+    RootCauseEvidenceRole,
+    RootCauseExecutionResult,
+    RootCauseRuleDefinition,
+    RootCauseStatus,
+    VerificationStatus,
+)
+from backend.app.services.intelligence.rca_rules import (
+    DEFAULT_RCA_RULE_REGISTRY,
+    RootCauseRule,
+    RootCauseRuleRegistry,
+)
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
@@ -90,4 +116,26 @@ __all__ = [
     "CorrelationStatus",
     "CorrelationType",
     "DEFAULT_CORRELATION_RULE_REGISTRY",
+    "AlternativeHypothesisItem",
+    "CausalEvidenceGraphBuilder",
+    "CausalEvidenceGraphSnapshot",
+    "CausalGraphEdge",
+    "CausalGraphNode",
+    "CausalGraphRelationshipClass",
+    "DEFAULT_RCA_RULE_REGISTRY",
+    "EvidenceChainStep",
+    "RCAConfidenceAssessment",
+    "RCAConfidenceTier",
+    "RootCauseAnalyzer",
+    "RootCauseCandidateDraft",
+    "RootCauseCandidateType",
+    "RootCauseConfidenceService",
+    "RootCauseEvidenceDraft",
+    "RootCauseEvidenceRole",
+    "RootCauseExecutionResult",
+    "RootCauseRule",
+    "RootCauseRuleDefinition",
+    "RootCauseRuleRegistry",
+    "RootCauseStatus",
+    "VerificationStatus",
 ]
