@@ -42,6 +42,7 @@ import { LoadingSpinner } from "../common/LoadingSpinner";
 import { EmptyState } from "../common/EmptyState";
 import { ErrorState } from "../common/ErrorState";
 import { CorrelationPanel } from "./CorrelationPanel";
+import { RootCausePanel } from "./RootCausePanel";
 import { cn, formatDate } from "../../lib/utils";
 import { RepositoryDetailTab } from "../repository/RepositoryDetailView";
 
@@ -887,6 +888,13 @@ export const RepositoryIntelligenceView: React.FC<RepositoryIntelligenceViewProp
 
           {/* Phase 5.2 Deterministic Cross-Engine Correlations */}
           <CorrelationPanel
+            repositoryId={repository.id}
+            runId={selectedDetail.id}
+            onNavigateDestination={onNavigateDestination}
+          />
+
+          {/* Phase 5.3 Root Cause Analysis Candidates */}
+          <RootCausePanel
             repositoryId={repository.id}
             runId={selectedDetail.id}
             onNavigateDestination={onNavigateDestination}
