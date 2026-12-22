@@ -9,6 +9,10 @@ import {
   CorrelationGroup,
   CorrelationListResponse,
 } from "../types/correlation";
+import {
+  RootCauseCandidate,
+  RootCauseListResponse,
+} from "../types/rootCause";
 
 export const intelligenceService = {
   /** Start a coordinated multi-engine Repository Intelligence assessment (202 Accepted). */
@@ -135,6 +139,70 @@ export const intelligenceService = {
   ): Promise<CorrelationGroup> {
     return request<CorrelationGroup>(
       `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/correlations/${encodeURIComponent(correlationId)}`
+    );
+  },
+
+  /** List explainable Phase 5.3 Root Cause Candidates associated with an intelligence run's snapshot. */
+  async listRunRootCauses(
+    runId: string,
+    params?: {
+      status?: string;
+      confidenceTier?: string;
+      candidateType?: string;
+      correlationGroupId?: string;
+      verificationStatus?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<RootCauseListResponse> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.confidenceTier) query.set("confidence_tier", params.confidenceTier);
+    if (params?.candidateType) query.set("candidate_type", params.candidateType);
+    if (params?.correlationGroupId) query.set("correlation_group_id", params.correlationGroupId);
+    if (params?.verificationStatus) query.set("verification_status", params.verificationStatus);
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<RootCauseListResponse>(
+      `/v1/intelligence-runs/${encodeURIComponent(runId)}/root-causes?${query.toString()}`
+    );
+  },
+
+  /** List explainable Phase 5.3 Root Cause Candidates strictly scoped to repository and snapshot. */
+  async listSnapshotRootCauses(
+    repositoryId: string,
+    snapshotId: string,
+    params?: {
+      status?: string;
+      confidenceTier?: string;
+      candidateType?: string;
+      correlationGroupId?: string;
+      verificationStatus?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<RootCauseListResponse> {
+    const query = new URLSearchParams();
+    if (params?.status) query.set("status", params.status);
+    if (params?.confidenceTier) query.set("confidence_tier", params.confidenceTier);
+    if (params?.candidateType) query.set("candidate_type", params.candidateType);
+    if (params?.correlationGroupId) query.set("correlation_group_id", params.correlationGroupId);
+    if (params?.verificationStatus) query.set("verification_status", params.verificationStatus);
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<RootCauseListResponse>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/root-causes?${query.toString()}`
+    );
+  },
+
+  /** Fetch one detailed Root Cause Candidate strictly scoped to repository and snapshot. */
+  async getSnapshotRootCauseDetail(
+    repositoryId: string,
+    snapshotId: string,
+    candidateId: string
+  ): Promise<RootCauseCandidate> {
+    return request<RootCauseCandidate>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/root-causes/${encodeURIComponent(candidateId)}`
     );
   },
 };
