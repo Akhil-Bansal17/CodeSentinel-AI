@@ -44,6 +44,10 @@ from backend.app.models.correlation import (
     CorrelationGroup,
     CorrelationMembership,
 )
+from backend.app.models.root_cause import (
+    RootCauseCandidate,
+    RootCauseEvidence,
+)
 
 __all__ = [
     "Base",
@@ -85,4 +89,6 @@ __all__ = [
     "REPOSITORY_SCOPE_SENTINEL",
     "CorrelationGroup",
     "CorrelationMembership",
+    "RootCauseCandidate",
+    "RootCauseEvidence",
 ]
