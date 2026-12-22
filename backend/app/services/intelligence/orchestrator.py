@@ -797,10 +797,11 @@ class IntelligenceOrchestratorService:
         return self.get_run(run_id)
 
     def _materialize_domain_and_correlations(self, run_id: str) -> None:
-        """Best-effort Phase 5.1 normalization & Phase 5.2 correlation after run settlement."""
+        """Best-effort Phase 5.1 normalization, Phase 5.2 correlation & Phase 5.3 RCA after run settlement."""
         try:
             from backend.app.services.intelligence.correlation_engine import CorrelationEngine
             from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
+            from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
 
             IntelligenceNormalizationPipeline(self.db).normalize_intelligence_run(
                 run_id, persist=True
@@ -808,9 +809,12 @@ class IntelligenceOrchestratorService:
             CorrelationEngine(self.db).correlate_intelligence_run(
                 run_id, persist=True
             )
+            RootCauseAnalyzer(self.db).analyze_intelligence_run(
+                run_id, persist=True
+            )
         except Exception as exc:
             logger.warning(
-                "Normalized domain/correlation materialization skipped for run [%s]: %s",
+                "Normalized domain/correlation/RCA materialization skipped for run [%s]: %s",
                 run_id,
                 exc,
             )
