@@ -37,6 +37,17 @@ from backend.app.schemas.correlation import (
     CorrelationMembershipResponse,
     CorrelationSummaryResponse,
 )
+from backend.app.schemas.root_cause import (
+    AlternativeHypothesisResponse,
+    CausalEvidenceGraphResponse,
+    CausalGraphEdgeResponse,
+    CausalGraphNodeResponse,
+    EvidenceChainStepResponse,
+    RootCauseCandidateResponse,
+    RootCauseEvidenceItemResponse,
+    RootCauseListResponse,
+    RootCauseSummaryResponse,
+)
 from backend.app.services.intelligence.aggregator import IntelligenceAggregatorService
 from backend.app.services.intelligence.correlation_engine import CorrelationEngine
 from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
@@ -44,6 +55,7 @@ from backend.app.services.intelligence.orchestrator import (
     IntelligenceOrchestratorService,
     calculate_intelligence_progress,
 )
+from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
 
 repo_intelligence_router = APIRouter(
     prefix="/repositories/{repository_id}/intelligence-runs",
@@ -490,4 +502,162 @@ def list_intelligence_run_correlations(
         page=result["page"],
         page_size=result["page_size"],
         summary=CorrelationSummaryResponse(**result["summary"]),
+    )
+
+
+def _to_root_cause_candidate_response(item: dict) -> RootCauseCandidateResponse:
+    raw_graph = item.get("causal_graph") or {}
+    return RootCauseCandidateResponse(
+        id=item["id"],
+        repository_id=item["repository_id"],
+        snapshot_id=item["snapshot_id"],
+        intelligence_run_id=item.get("intelligence_run_id"),
+        correlation_group_id=item.get("correlation_group_id"),
+        correlation_group_ids=item.get("correlation_group_ids") or [],
+        candidate_key=item["candidate_key"],
+        candidate_type=item["candidate_type"],
+        title=item["title"],
+        description=item["description"],
+        status=item["status"],
+        verification_status=item["verification_status"],
+        confidence_score=item["confidence_score"],
+        confidence_tier=item["confidence_tier"],
+        confidence_method=item["confidence_method"],
+        confidence_factors=item.get("confidence_factors") or {},
+        reasoning_summary=item["reasoning_summary"],
+        evidence_chain=[
+            EvidenceChainStepResponse(**step) for step in (item.get("evidence_chain") or [])
+        ],
+        alternative_hypotheses=[
+            AlternativeHypothesisResponse(**alt)
+            for alt in (item.get("alternative_hypotheses") or [])
+        ],
+        causal_graph=CausalEvidenceGraphResponse(
+            nodes=[
+                CausalGraphNodeResponse(**n) for n in (raw_graph.get("nodes") or [])
+            ],
+            verified_relationships=[
+                CausalGraphEdgeResponse(**e)
+                for e in (raw_graph.get("verified_relationships") or [])
+            ],
+            evidence_associations=[
+                CausalGraphEdgeResponse(**e)
+                for e in (raw_graph.get("evidence_associations") or [])
+            ],
+            hypothesized_causal_relationships=[
+                CausalGraphEdgeResponse(**e)
+                for e in (raw_graph.get("hypothesized_causal_relationships") or [])
+            ],
+            traversal_depth_limit=int(raw_graph.get("traversal_depth_limit", 3)),
+            truncated=bool(raw_graph.get("truncated", False)),
+        ),
+        missing_evidence=item.get("missing_evidence") or [],
+        limitations=item["limitations"],
+        rule_id=item["rule_id"],
+        rule_version=item["rule_version"],
+        supporting_evidence_count=item["supporting_evidence_count"],
+        contradicting_evidence_count=item["contradicting_evidence_count"],
+        metadata=item.get("metadata") or {},
+        last_evaluated_at=item["last_evaluated_at"],
+        created_at=item["created_at"],
+        updated_at=item["updated_at"],
+        evidence_items=[
+            RootCauseEvidenceItemResponse(**ev)
+            for ev in (item.get("evidence_items") or [])
+        ],
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/root-causes",
+    response_model=RootCauseListResponse,
+    summary="List root cause analysis candidates for a repository snapshot",
+)
+def list_snapshot_root_causes(
+    repository_id: str,
+    snapshot_id: str,
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    confidence_tier: Optional[str] = Query(default=None),
+    candidate_type: Optional[str] = Query(default=None),
+    correlation_group_id: Optional[str] = Query(default=None),
+    verification_status: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> RootCauseListResponse:
+    """List explainable RootCauseCandidate records scoped strictly to repository and snapshot."""
+    analyzer = RootCauseAnalyzer(db)
+    items, total = analyzer.list_candidates(
+        repository_id,
+        snapshot_id,
+        status=status_filter,
+        confidence_tier=confidence_tier,
+        candidate_type=candidate_type,
+        correlation_group_id=correlation_group_id,
+        verification_status=verification_status,
+        page=page,
+        page_size=page_size,
+    )
+    summary = analyzer.get_candidate_summary(repository_id, snapshot_id)
+    return RootCauseListResponse(
+        items=[_to_root_cause_candidate_response(i) for i in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+        summary=RootCauseSummaryResponse(**summary),
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/root-causes/{candidate_id}",
+    response_model=RootCauseCandidateResponse,
+    summary="Retrieve detailed root cause candidate with evidence chain, alternatives, and causal graph",
+)
+def get_snapshot_root_cause_detail(
+    repository_id: str,
+    snapshot_id: str,
+    candidate_id: str,
+    db: Session = Depends(get_db),
+) -> RootCauseCandidateResponse:
+    """Return a single RootCauseCandidate strictly validated against repository and snapshot."""
+    analyzer = RootCauseAnalyzer(db)
+    item = analyzer.get_candidate(repository_id, snapshot_id, candidate_id)
+    return _to_root_cause_candidate_response(item)
+
+
+@intelligence_router.get(
+    "/{run_id}/root-causes",
+    response_model=RootCauseListResponse,
+    summary="List root cause analysis candidates for an intelligence run's snapshot",
+)
+def list_intelligence_run_root_causes(
+    run_id: str,
+    status_filter: Optional[str] = Query(default=None, alias="status"),
+    confidence_tier: Optional[str] = Query(default=None),
+    candidate_type: Optional[str] = Query(default=None),
+    correlation_group_id: Optional[str] = Query(default=None),
+    verification_status: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> RootCauseListResponse:
+    """List explainable RootCauseCandidate records associated with an intelligence run."""
+    orchestrator = IntelligenceOrchestratorService(db)
+    run = orchestrator.get_run(run_id)
+    result = IntelligenceAggregatorService(db).get_run_root_causes(
+        run,
+        status=status_filter,
+        confidence_tier=confidence_tier,
+        candidate_type=candidate_type,
+        correlation_group_id=correlation_group_id,
+        verification_status=verification_status,
+        page=page,
+        page_size=page_size,
+    )
+    return RootCauseListResponse(
+        items=[_to_root_cause_candidate_response(i) for i in result["items"]],
+        total=result["total"],
+        page=result["page"],
+        page_size=result["page_size"],
+        summary=RootCauseSummaryResponse(**result["summary"]),
     )
