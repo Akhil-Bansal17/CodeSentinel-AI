@@ -701,3 +701,74 @@ class IntelligenceAggregatorService:
             "page_size": page_size,
             "summary": summary,
         }
+
+    # ------------------------------------------------------------------
+    # Phase 5.3 Root Cause Analysis Extension (Read-Only / Explicit)
+    # ------------------------------------------------------------------
+
+    def analyze_root_causes(
+        self,
+        run: RepositoryIntelligenceRun,
+        *,
+        persist: bool = True,
+    ):
+        """Evaluate deterministic Phase 5.3 Root Cause Candidates for run's snapshot."""
+        from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
+
+        return RootCauseAnalyzer(self.db).analyze_intelligence_run(
+            run.id, persist=persist
+        )
+
+    def get_run_root_causes(
+        self,
+        run: RepositoryIntelligenceRun,
+        *,
+        status: Optional[str] = None,
+        confidence_tier: Optional[str] = None,
+        candidate_type: Optional[str] = None,
+        correlation_group_id: Optional[str] = None,
+        verification_status: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """List persisted RootCauseCandidate records for run's repository & snapshot safely."""
+        from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
+
+        if not run.snapshot_id:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "summary": {
+                    "repository_id": run.repository_id,
+                    "snapshot_id": "",
+                    "active_candidates": 0,
+                    "obsolete_candidates": 0,
+                    "rejected_candidates": 0,
+                    "candidates_by_type": {},
+                    "candidates_by_confidence_tier": {},
+                    "candidates_by_verification_status": {},
+                },
+            }
+
+        analyzer = RootCauseAnalyzer(self.db)
+        items, total = analyzer.list_candidates(
+            run.repository_id,
+            run.snapshot_id,
+            status=status,
+            confidence_tier=confidence_tier,
+            candidate_type=candidate_type,
+            correlation_group_id=correlation_group_id,
+            verification_status=verification_status,
+            page=page,
+            page_size=page_size,
+        )
+        summary = analyzer.get_candidate_summary(run.repository_id, run.snapshot_id)
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": summary,
+        }
