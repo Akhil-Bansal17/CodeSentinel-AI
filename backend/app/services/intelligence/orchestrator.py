@@ -797,7 +797,7 @@ class IntelligenceOrchestratorService:
         return self.get_run(run_id)
 
     def _materialize_domain_and_correlations(self, run_id: str) -> None:
-        """Best-effort Phase 5.1 normalization, Phase 5.2 correlation & Phase 5.3 RCA after run settlement."""
+        """Execute Phases 5.1-5.4 intelligence materialization in sequence with isolated error boundaries."""
         try:
             from backend.app.services.intelligence.correlation_engine import CorrelationEngine
             from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
@@ -815,6 +815,28 @@ class IntelligenceOrchestratorService:
         except Exception as exc:
             logger.warning(
                 "Normalized domain/correlation/RCA materialization skipped for run [%s]: %s",
+                run_id,
+                exc,
+            )
+            try:
+                self.db.rollback()
+            except Exception:
+                pass
+            return
+
+        try:
+            from backend.app.services.intelligence.impact_analyzer import ImpactAnalysisService
+            from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
+
+            ImpactAnalysisService(self.db).analyze_intelligence_run(
+                run_id, persist=True
+            )
+            RiskAssessmentService(self.db).assess_intelligence_run(
+                run_id, persist=True
+            )
+        except Exception as exc:
+            logger.warning(
+                "Impact/Risk Phase 5.4 materialization skipped for run [%s] (Phases 5.1-5.3 preserved): %s",
                 run_id,
                 exc,
             )
