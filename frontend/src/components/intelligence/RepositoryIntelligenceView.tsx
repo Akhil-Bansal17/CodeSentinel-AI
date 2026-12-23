@@ -43,6 +43,7 @@ import { EmptyState } from "../common/EmptyState";
 import { ErrorState } from "../common/ErrorState";
 import { CorrelationPanel } from "./CorrelationPanel";
 import { RootCausePanel } from "./RootCausePanel";
+import { ImpactRiskPanel } from "./ImpactRiskPanel";
 import { cn, formatDate } from "../../lib/utils";
 import { RepositoryDetailTab } from "../repository/RepositoryDetailView";
 
@@ -898,6 +899,12 @@ export const RepositoryIntelligenceView: React.FC<RepositoryIntelligenceViewProp
             repositoryId={repository.id}
             runId={selectedDetail.id}
             onNavigateDestination={onNavigateDestination}
+          />
+
+          {/* Phase 5.4 Impact Analysis & Risk Prioritization */}
+          <ImpactRiskPanel
+            repositoryId={repository.id}
+            runId={selectedDetail.id}
           />
 
           {/* Run History */}
