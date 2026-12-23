@@ -65,6 +65,34 @@ from backend.app.services.intelligence.rca_rules import (
     RootCauseRule,
     RootCauseRuleRegistry,
 )
+from backend.app.services.intelligence.impact_analyzer import ImpactAnalysisService
+from backend.app.services.intelligence.impact_contracts import (
+    BlastRadiusSummaryContract,
+    IMPACT_METHODOLOGY_VERSION,
+    ImpactAnalysisDraft,
+    ImpactClassification,
+    ImpactExecutionResult,
+    ImpactNodeDraft,
+    ImpactPathDraft,
+    ImpactPathStep,
+    ImpactRelationshipClass,
+    ImpactStatus,
+)
+from backend.app.services.intelligence.impact_propagation import ImpactPropagationService
+from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
+from backend.app.services.intelligence.risk_contracts import (
+    RISK_METHODOLOGY_VERSION,
+    RiskAssessmentDraft,
+    RiskConfidenceTier,
+    RiskContributingFactor,
+    RiskExecutionResult,
+    RiskStatus,
+    RiskTier,
+)
+from backend.app.services.intelligence.risk_policy import (
+    RiskEvidenceInput,
+    RiskScoringPolicy,
+)
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
@@ -138,4 +166,26 @@ __all__ = [
     "RootCauseRuleRegistry",
     "RootCauseStatus",
     "VerificationStatus",
+    "BlastRadiusSummaryContract",
+    "IMPACT_METHODOLOGY_VERSION",
+    "ImpactAnalysisDraft",
+    "ImpactAnalysisService",
+    "ImpactClassification",
+    "ImpactExecutionResult",
+    "ImpactNodeDraft",
+    "ImpactPathDraft",
+    "ImpactPathStep",
+    "ImpactPropagationService",
+    "ImpactRelationshipClass",
+    "ImpactStatus",
+    "RISK_METHODOLOGY_VERSION",
+    "RiskAssessmentDraft",
+    "RiskAssessmentService",
+    "RiskConfidenceTier",
+    "RiskContributingFactor",
+    "RiskEvidenceInput",
+    "RiskExecutionResult",
+    "RiskScoringPolicy",
+    "RiskStatus",
+    "RiskTier",
 ]
