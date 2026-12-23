@@ -313,6 +313,36 @@ describe("Phase 4 Repository Intelligence UI", () => {
         candidates_by_verification_status: {},
       },
     });
+    vi.spyOn(intelligenceService, "listRunRisks").mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_assessments: 0,
+        obsolete_assessments: 0,
+        by_risk_tier: {},
+        by_verification_status: {},
+        by_confidence_tier: {},
+      },
+    });
+    vi.spyOn(intelligenceService, "listRunImpacts").mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_analyses: 0,
+        obsolete_analyses: 0,
+        total_direct_entities: 0,
+        total_indirect_entities: 0,
+        by_classification: {},
+      },
+    });
   });
 
   afterEach(() => {
@@ -919,6 +949,243 @@ describe("Phase 4 Repository Intelligence UI", () => {
       expect(rcaSpy).toHaveBeenCalledWith(
         "intel-rca-1",
         expect.objectContaining({ candidateType: "dependency_origin" })
+      )
+    );
+  });
+
+  it("renders Phase 5.4 Risk Prioritization queue, factor breakdown, and Impact & Blast Radius paths with filters", async () => {
+    vi.spyOn(jobService, "listJobs").mockResolvedValue({ items: [], total: 0, page: 1, page_size: 25 });
+    const detail = makeDetail({ id: "intel-ir-1" });
+    vi.spyOn(intelligenceService, "listIntelligenceRuns").mockResolvedValue({
+      items: [detail as IntelligenceRunSummary],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    });
+    vi.spyOn(intelligenceService, "getIntelligenceRun").mockResolvedValue(detail);
+
+    const riskSpy = vi.spyOn(intelligenceService, "listRunRisks").mockResolvedValue({
+      items: [
+        {
+          id: "risk-1",
+          repository_id: "repo-intel-1",
+          snapshot_id: "snap-1",
+          root_cause_candidate_id: "rca-1",
+          impact_analysis_id: "imp-1",
+          intelligence_run_id: "intel-ir-1",
+          risk_key: "r".repeat(64),
+          title: "Risk Profile: Critical urllib3 dependency",
+          status: "active",
+          risk_tier: "critical",
+          risk_magnitude_score: 0.84,
+          risk_confidence_score: 0.78,
+          confidence_tier: "high",
+          priority_rank: 1,
+          priority_score: 545.2,
+          candidate_type: "dependency_origin",
+          verification_status: "evidence_supported",
+          source_max_severity: "critical",
+          competing_hypotheses_count: 1,
+          contributing_factors: [
+            {
+              factor_id: "source_severity",
+              label: "Maximum Source Severity",
+              raw_value: "critical",
+              normalized_value: 1.0,
+              weight: 0.3,
+              contribution: 0.3,
+              source: "intelligence_evidence",
+              is_known: true,
+              explanation: "Highest severity across deduplicated supporting evidence is critical.",
+            },
+            {
+              factor_id: "security_exposure_signal",
+              label: "Advisory / Security Signal (Bounded)",
+              raw_value: "unknown",
+              normalized_value: null,
+              weight: 0.1,
+              contribution: 0.0,
+              source: "sca_or_static_security",
+              is_known: false,
+              explanation: "Runtime exploitability telemetry is unknown.",
+            },
+          ],
+          supporting_evidence_ids: ["ev-1"],
+          contradicting_evidence_ids: [],
+          missing_information: ["Runtime reachability call-graph is not proven."],
+          impact_summary: {
+            id: "imp-1",
+            primary_classification: "direct",
+            direct_entity_count: 2,
+            indirect_entity_count: 3,
+            contextual_entity_count: 0,
+            affected_modules_count: 2,
+            affected_dependencies_count: 1,
+            max_propagation_depth: 2,
+          },
+          explanation: "Classified as CRITICAL risk (magnitude=0.84, confidence=0.78 [high]) under risk_policy_v1.0.0.",
+          limitations: "Not a prediction of runtime production incidents.",
+          methodology_version: "risk_policy_v1.0.0",
+          metadata: {},
+          last_evaluated_at: "2026-12-23T10:00:00Z",
+          created_at: "2026-12-23T10:00:00Z",
+          updated_at: "2026-12-23T10:00:00Z",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_assessments: 1,
+        obsolete_assessments: 0,
+        by_risk_tier: { critical: 1 },
+        by_verification_status: { evidence_supported: 1 },
+        by_confidence_tier: { high: 1 },
+      },
+    });
+
+    const impSpy = vi.spyOn(intelligenceService, "listRunImpacts").mockResolvedValue({
+      items: [
+        {
+          id: "imp-1",
+          repository_id: "repo-intel-1",
+          snapshot_id: "snap-1",
+          root_cause_candidate_id: "rca-1",
+          intelligence_run_id: "intel-ir-1",
+          impact_key: "i".repeat(64),
+          title: "Impact Surface: Critical urllib3 dependency",
+          summary: "Evaluated 3 entity nodes up to depth 2.",
+          status: "active",
+          primary_classification: "direct",
+          direct_entity_count: 2,
+          indirect_entity_count: 1,
+          contextual_entity_count: 0,
+          unknown_entity_count: 0,
+          affected_files_count: 0,
+          affected_symbols_count: 0,
+          affected_modules_count: 2,
+          affected_packages_count: 0,
+          affected_dependencies_count: 1,
+          max_propagation_depth: 2,
+          evidence_coverage_ratio: 1.0,
+          path_reliability_score: 0.85,
+          blast_radius_summary: {
+            verified_direct_components: 2,
+            indirectly_reachable_components: 1,
+            contextual_associations: 0,
+            unverified_potential_reach: 0,
+            affected_files: [],
+            affected_modules: ["src/auth.py", "src/api.py"],
+            affected_symbols: [],
+            affected_packages: [],
+            affected_dependencies: ["urllib3"],
+            derivation_explanation: "Bounded traversal up to depth 2.",
+            reachability_disclaimer: "Reachability does not prove that downstream entities contain active defects.",
+          },
+          impact_paths: [
+            {
+              path_id: "p-1",
+              target_entity_id: "ent-api",
+              target_label: "src/api.py",
+              target_entity_type: "module",
+              impact_classification: "indirect",
+              relationship_classification: "verified_relationship",
+              propagation_depth: 2,
+              path_reliability: 0.7,
+              steps: [
+                {
+                  step_order: 1,
+                  source_entity_id: "ent-dep",
+                  source_label: "urllib3",
+                  target_entity_id: "ent-auth",
+                  target_label: "src/auth.py",
+                  relationship_type: "dependency_imported_by",
+                  relationship_classification: "verified_relationship",
+                  supporting_evidence_ids: ["ev-1"],
+                  explanation: "Verified import.",
+                },
+              ],
+              supporting_evidence_ids: ["ev-1"],
+            },
+          ],
+          nodes: [
+            {
+              id: "node-1",
+              impact_analysis_id: "imp-1",
+              entity_id: "ent-api",
+              entity_type: "module",
+              entity_display_name: "src/api.py",
+              entity_canonical_key: "module:src/api.py",
+              normalized_path: "src/api.py",
+              impact_classification: "indirect",
+              relationship_classification: "verified_relationship",
+              propagation_depth: 2,
+              is_verified_reach: true,
+              path_reliability: 0.7,
+              explanation: "Indirectly reachable via verified import.",
+              supporting_evidence_ids: ["ev-1"],
+              propagation_path: ["urllib3", "src/auth.py", "src/api.py"],
+              status: "active",
+            },
+          ],
+          limitations: "Static traversal only.",
+          methodology_version: "impact_propagation_v1.0.0",
+          metadata: {},
+          last_evaluated_at: "2026-12-23T10:00:00Z",
+          created_at: "2026-12-23T10:00:00Z",
+          updated_at: "2026-12-23T10:00:00Z",
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 25,
+      summary: {
+        repository_id: "repo-intel-1",
+        snapshot_id: "snap-1",
+        active_analyses: 1,
+        obsolete_analyses: 0,
+        total_direct_entities: 2,
+        total_indirect_entities: 1,
+        by_classification: { direct: 1 },
+      },
+    });
+
+    render(
+      <JobProvider pollIntervalMs={0}>
+        <RepositoryIntelligenceView repository={sampleRepo} />
+      </JobProvider>
+    );
+
+    expect(await screen.findByText(/Impact Analysis & Risk Prioritization/i)).toBeInTheDocument();
+    const riskTitles = await screen.findAllByText(/Risk Profile: Critical urllib3 dependency/i);
+    expect(riskTitles.length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText(/Contributing Factors & Evidence Transparency/i)).toBeInTheDocument();
+    expect(screen.getByText(/Runtime reachability call-graph is not proven\./i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Filter by risk tier/i), {
+      target: { value: "critical" },
+    });
+    await waitFor(() =>
+      expect(riskSpy).toHaveBeenCalledWith(
+        "intel-ir-1",
+        expect.objectContaining({ riskTier: "critical" })
+      )
+    );
+
+    // Switch to Impact & Blast Radius tab
+    fireEvent.click(screen.getByRole("button", { name: /Impact & Blast Radius/i }));
+    expect(await screen.findByText(/Reachability does not prove that downstream entities contain active defects\./i)).toBeInTheDocument();
+    expect(screen.getByText(/Propagation Paths \(1\)/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/Filter by impact classification/i), {
+      target: { value: "direct" },
+    });
+    await waitFor(() =>
+      expect(impSpy).toHaveBeenCalledWith(
+        "intel-ir-1",
+        expect.objectContaining({ impactClassification: "direct" })
       )
     );
   });
