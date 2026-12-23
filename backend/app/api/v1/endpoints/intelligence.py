@@ -48,14 +48,30 @@ from backend.app.schemas.root_cause import (
     RootCauseListResponse,
     RootCauseSummaryResponse,
 )
+from backend.app.schemas.impact_risk import (
+    BlastRadiusSummaryResponse,
+    ImpactAnalysisResponse,
+    ImpactListResponse,
+    ImpactNodeResponse,
+    ImpactPathResponse,
+    ImpactPathStepResponse,
+    ImpactSummaryResponse,
+    RiskAssessmentResponse,
+    RiskContributingFactorResponse,
+    RiskImpactBriefResponse,
+    RiskListResponse,
+    RiskSummaryResponse,
+)
 from backend.app.services.intelligence.aggregator import IntelligenceAggregatorService
 from backend.app.services.intelligence.correlation_engine import CorrelationEngine
+from backend.app.services.intelligence.impact_analyzer import ImpactAnalysisService
 from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
 from backend.app.services.intelligence.orchestrator import (
     IntelligenceOrchestratorService,
     calculate_intelligence_progress,
 )
 from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
+from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
 
 repo_intelligence_router = APIRouter(
     prefix="/repositories/{repository_id}/intelligence-runs",
@@ -660,4 +676,335 @@ def list_intelligence_run_root_causes(
         page=result["page"],
         page_size=result["page_size"],
         summary=RootCauseSummaryResponse(**result["summary"]),
+    )
+
+
+def _to_impact_analysis_response(item: dict) -> ImpactAnalysisResponse:
+    br = item.get("blast_radius_summary") or {}
+    return ImpactAnalysisResponse(
+        id=item["id"],
+        repository_id=item["repository_id"],
+        snapshot_id=item["snapshot_id"],
+        root_cause_candidate_id=item["root_cause_candidate_id"],
+        intelligence_run_id=item.get("intelligence_run_id"),
+        impact_key=item["impact_key"],
+        title=item["title"],
+        summary=item["summary"],
+        status=item["status"],
+        primary_classification=item["primary_classification"],
+        direct_entity_count=item["direct_entity_count"],
+        indirect_entity_count=item["indirect_entity_count"],
+        contextual_entity_count=item["contextual_entity_count"],
+        unknown_entity_count=item["unknown_entity_count"],
+        affected_files_count=item["affected_files_count"],
+        affected_symbols_count=item["affected_symbols_count"],
+        affected_modules_count=item["affected_modules_count"],
+        affected_packages_count=item["affected_packages_count"],
+        affected_dependencies_count=item["affected_dependencies_count"],
+        max_propagation_depth=item["max_propagation_depth"],
+        evidence_coverage_ratio=item["evidence_coverage_ratio"],
+        path_reliability_score=item["path_reliability_score"],
+        blast_radius_summary=BlastRadiusSummaryResponse(**br),
+        impact_paths=[
+            ImpactPathResponse(
+                path_id=p["path_id"],
+                target_entity_id=p.get("target_entity_id"),
+                target_label=p["target_label"],
+                target_entity_type=p["target_entity_type"],
+                impact_classification=p["impact_classification"],
+                relationship_classification=p["relationship_classification"],
+                propagation_depth=p["propagation_depth"],
+                path_reliability=p["path_reliability"],
+                steps=[ImpactPathStepResponse(**s) for s in (p.get("steps") or [])],
+                supporting_evidence_ids=p.get("supporting_evidence_ids") or [],
+            )
+            for p in (item.get("impact_paths") or [])
+        ],
+        nodes=[ImpactNodeResponse(**n) for n in (item.get("nodes") or [])],
+        limitations=item["limitations"],
+        methodology_version=item["methodology_version"],
+        metadata=item.get("metadata") or {},
+        last_evaluated_at=item["last_evaluated_at"],
+        created_at=item["created_at"],
+        updated_at=item["updated_at"],
+    )
+
+
+def _to_risk_assessment_response(item: dict) -> RiskAssessmentResponse:
+    brief = item.get("impact_summary")
+    return RiskAssessmentResponse(
+        id=item["id"],
+        repository_id=item["repository_id"],
+        snapshot_id=item["snapshot_id"],
+        root_cause_candidate_id=item["root_cause_candidate_id"],
+        impact_analysis_id=item.get("impact_analysis_id"),
+        intelligence_run_id=item.get("intelligence_run_id"),
+        risk_key=item["risk_key"],
+        title=item["title"],
+        status=item["status"],
+        risk_tier=item["risk_tier"],
+        risk_magnitude_score=item.get("risk_magnitude_score"),
+        risk_confidence_score=item["risk_confidence_score"],
+        confidence_tier=item["confidence_tier"],
+        priority_rank=item["priority_rank"],
+        priority_score=item["priority_score"],
+        candidate_type=item["candidate_type"],
+        verification_status=item["verification_status"],
+        source_max_severity=item.get("source_max_severity"),
+        competing_hypotheses_count=item["competing_hypotheses_count"],
+        contributing_factors=[
+            RiskContributingFactorResponse(**f)
+            for f in (item.get("contributing_factors") or [])
+        ],
+        supporting_evidence_ids=item.get("supporting_evidence_ids") or [],
+        contradicting_evidence_ids=item.get("contradicting_evidence_ids") or [],
+        missing_information=item.get("missing_information") or [],
+        impact_summary=RiskImpactBriefResponse(**brief) if brief else None,
+        explanation=item["explanation"],
+        limitations=item["limitations"],
+        methodology_version=item["methodology_version"],
+        metadata=item.get("metadata") or {},
+        last_evaluated_at=item["last_evaluated_at"],
+        created_at=item["created_at"],
+        updated_at=item["updated_at"],
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/impact",
+    response_model=ImpactListResponse,
+    summary="List bounded impact analyses for a repository snapshot",
+)
+def list_snapshot_impact_analyses(
+    repository_id: str,
+    snapshot_id: str,
+    impact_classification: Optional[str] = Query(default=None),
+    entity_type: Optional[str] = Query(default=None),
+    root_cause_candidate_id: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default="active", alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> ImpactListResponse:
+    """List persisted ImpactAnalysis records strictly scoped to repository and snapshot."""
+    svc = ImpactAnalysisService(db)
+    items, total = svc.list_impacts(
+        repository_id,
+        snapshot_id,
+        impact_classification=impact_classification,
+        entity_type=entity_type,
+        root_cause_candidate_id=root_cause_candidate_id,
+        status=status_filter,
+        page=page,
+        page_size=page_size,
+    )
+    summary = svc.get_impact_summary(repository_id, snapshot_id)
+    return ImpactListResponse(
+        items=[_to_impact_analysis_response(i) for i in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+        summary=ImpactSummaryResponse(**summary),
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/impact/{impact_id}",
+    response_model=ImpactAnalysisResponse,
+    summary="Retrieve detailed impact analysis with blast radius, nodes, and evidence paths",
+)
+def get_snapshot_impact_detail(
+    repository_id: str,
+    snapshot_id: str,
+    impact_id: str,
+    db: Session = Depends(get_db),
+) -> ImpactAnalysisResponse:
+    """Return a single ImpactAnalysis strictly validated against repository and snapshot."""
+    svc = ImpactAnalysisService(db)
+    item = svc.get_impact(repository_id, snapshot_id, impact_id)
+    return _to_impact_analysis_response(item)
+
+
+@snapshot_intelligence_domain_router.get(
+    "/root-causes/{candidate_id}/impact",
+    response_model=ImpactAnalysisResponse,
+    summary="Retrieve the impact analysis summary and paths for a root cause candidate",
+)
+def get_root_cause_impact_summary(
+    repository_id: str,
+    snapshot_id: str,
+    candidate_id: str,
+    db: Session = Depends(get_db),
+) -> ImpactAnalysisResponse:
+    """Return the ImpactAnalysis associated with a specific RootCauseCandidate."""
+    svc = ImpactAnalysisService(db)
+    item = svc.get_root_cause_impact(repository_id, snapshot_id, candidate_id)
+    return _to_impact_analysis_response(item)
+
+
+@intelligence_router.get(
+    "/{run_id}/impact",
+    response_model=ImpactListResponse,
+    summary="List impact analyses for an intelligence run's snapshot",
+)
+def list_intelligence_run_impacts(
+    run_id: str,
+    impact_classification: Optional[str] = Query(default=None),
+    entity_type: Optional[str] = Query(default=None),
+    root_cause_candidate_id: Optional[str] = Query(default=None),
+    status_filter: Optional[str] = Query(default="active", alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> ImpactListResponse:
+    """List persisted ImpactAnalysis records associated with an intelligence run."""
+    orchestrator = IntelligenceOrchestratorService(db)
+    run = orchestrator.get_run(run_id)
+    result = IntelligenceAggregatorService(db).get_run_impacts(
+        run,
+        impact_classification=impact_classification,
+        entity_type=entity_type,
+        root_cause_candidate_id=root_cause_candidate_id,
+        status=status_filter,
+        page=page,
+        page_size=page_size,
+    )
+    return ImpactListResponse(
+        items=[_to_impact_analysis_response(i) for i in result["items"]],
+        total=result["total"],
+        page=result["page"],
+        page_size=result["page_size"],
+        summary=ImpactSummaryResponse(**result["summary"]),
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/risks",
+    response_model=RiskListResponse,
+    summary="List prioritized risk assessments for a repository snapshot",
+)
+def list_snapshot_risks(
+    repository_id: str,
+    snapshot_id: str,
+    risk_tier: Optional[str] = Query(default=None),
+    verification_status: Optional[str] = Query(default=None),
+    candidate_type: Optional[str] = Query(default=None),
+    min_confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    status_filter: Optional[str] = Query(default="active", alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> RiskListResponse:
+    """List RiskAssessment records ordered deterministically by priority."""
+    svc = RiskAssessmentService(db)
+    items, total = svc.list_risks(
+        repository_id,
+        snapshot_id,
+        risk_tier=risk_tier,
+        verification_status=verification_status,
+        candidate_type=candidate_type,
+        min_confidence=min_confidence,
+        status=status_filter,
+        page=page,
+        page_size=page_size,
+    )
+    summary = svc.get_risk_summary(repository_id, snapshot_id)
+    return RiskListResponse(
+        items=[_to_risk_assessment_response(i) for i in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+        summary=RiskSummaryResponse(**summary),
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/risks/prioritized",
+    response_model=RiskListResponse,
+    summary="Retrieve deterministically prioritized engineering risk queue for a snapshot",
+)
+def get_snapshot_prioritized_risks(
+    repository_id: str,
+    snapshot_id: str,
+    risk_tier: Optional[str] = Query(default=None),
+    verification_status: Optional[str] = Query(default=None),
+    candidate_type: Optional[str] = Query(default=None),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> RiskListResponse:
+    """Return active snapshot RiskAssessments ranked deterministically from highest priority."""
+    svc = RiskAssessmentService(db)
+    items, total = svc.list_risks(
+        repository_id,
+        snapshot_id,
+        risk_tier=risk_tier,
+        verification_status=verification_status,
+        candidate_type=candidate_type,
+        status="active",
+        page=page,
+        page_size=page_size,
+    )
+    summary = svc.get_risk_summary(repository_id, snapshot_id)
+    return RiskListResponse(
+        items=[_to_risk_assessment_response(i) for i in items],
+        total=total,
+        page=page,
+        page_size=page_size,
+        summary=RiskSummaryResponse(**summary),
+    )
+
+
+@snapshot_intelligence_domain_router.get(
+    "/risks/{risk_id}",
+    response_model=RiskAssessmentResponse,
+    summary="Retrieve detailed risk assessment with contributing factors and evidence gaps",
+)
+def get_snapshot_risk_detail(
+    repository_id: str,
+    snapshot_id: str,
+    risk_id: str,
+    db: Session = Depends(get_db),
+) -> RiskAssessmentResponse:
+    """Return a single RiskAssessment strictly validated against repository and snapshot."""
+    svc = RiskAssessmentService(db)
+    item = svc.get_risk(repository_id, snapshot_id, risk_id)
+    return _to_risk_assessment_response(item)
+
+
+@intelligence_router.get(
+    "/{run_id}/risks",
+    response_model=RiskListResponse,
+    summary="List prioritized risk assessments for an intelligence run's snapshot",
+)
+def list_intelligence_run_risks(
+    run_id: str,
+    risk_tier: Optional[str] = Query(default=None),
+    verification_status: Optional[str] = Query(default=None),
+    candidate_type: Optional[str] = Query(default=None),
+    min_confidence: Optional[float] = Query(default=None, ge=0.0, le=1.0),
+    status_filter: Optional[str] = Query(default="active", alias="status"),
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=50, ge=1, le=200),
+    db: Session = Depends(get_db),
+) -> RiskListResponse:
+    """List prioritized RiskAssessment records associated with an intelligence run."""
+    orchestrator = IntelligenceOrchestratorService(db)
+    run = orchestrator.get_run(run_id)
+    result = IntelligenceAggregatorService(db).get_run_risks(
+        run,
+        risk_tier=risk_tier,
+        verification_status=verification_status,
+        candidate_type=candidate_type,
+        min_confidence=min_confidence,
+        status=status_filter,
+        page=page,
+        page_size=page_size,
+    )
+    return RiskListResponse(
+        items=[_to_risk_assessment_response(i) for i in result["items"]],
+        total=result["total"],
+        page=result["page"],
+        page_size=result["page_size"],
+        summary=RiskSummaryResponse(**result["summary"]),
     )
