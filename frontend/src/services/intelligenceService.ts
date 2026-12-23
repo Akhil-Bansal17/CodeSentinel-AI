@@ -13,6 +13,12 @@ import {
   RootCauseCandidate,
   RootCauseListResponse,
 } from "../types/rootCause";
+import {
+  ImpactAnalysis,
+  ImpactListResponse,
+  RiskAssessment,
+  RiskListResponse,
+} from "../types/impactRisk";
 
 export const intelligenceService = {
   /** Start a coordinated multi-engine Repository Intelligence assessment (202 Accepted). */
@@ -203,6 +209,141 @@ export const intelligenceService = {
   ): Promise<RootCauseCandidate> {
     return request<RootCauseCandidate>(
       `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/root-causes/${encodeURIComponent(candidateId)}`
+    );
+  },
+
+  /** List Phase 5.4 Impact Analyses associated with an intelligence run's snapshot. */
+  async listRunImpacts(
+    runId: string,
+    params?: {
+      impactClassification?: string;
+      entityType?: string;
+      rootCauseCandidateId?: string;
+      status?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<ImpactListResponse> {
+    const query = new URLSearchParams();
+    if (params?.impactClassification) query.set("impact_classification", params.impactClassification);
+    if (params?.entityType) query.set("entity_type", params.entityType);
+    if (params?.rootCauseCandidateId) query.set("root_cause_candidate_id", params.rootCauseCandidateId);
+    if (params?.status) query.set("status", params.status);
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<ImpactListResponse>(
+      `/v1/intelligence-runs/${encodeURIComponent(runId)}/impact?${query.toString()}`
+    );
+  },
+
+  /** List Phase 5.4 Impact Analyses strictly scoped to repository and snapshot. */
+  async listSnapshotImpacts(
+    repositoryId: string,
+    snapshotId: string,
+    params?: {
+      impactClassification?: string;
+      entityType?: string;
+      rootCauseCandidateId?: string;
+      status?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<ImpactListResponse> {
+    const query = new URLSearchParams();
+    if (params?.impactClassification) query.set("impact_classification", params.impactClassification);
+    if (params?.entityType) query.set("entity_type", params.entityType);
+    if (params?.rootCauseCandidateId) query.set("root_cause_candidate_id", params.rootCauseCandidateId);
+    if (params?.status) query.set("status", params.status);
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<ImpactListResponse>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/impact?${query.toString()}`
+    );
+  },
+
+  /** Fetch one detailed Impact Analysis strictly scoped to repository and snapshot. */
+  async getSnapshotImpactDetail(
+    repositoryId: string,
+    snapshotId: string,
+    impactId: string
+  ): Promise<ImpactAnalysis> {
+    return request<ImpactAnalysis>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/impact/${encodeURIComponent(impactId)}`
+    );
+  },
+
+  /** Fetch the Impact Analysis for a specific RootCauseCandidate. */
+  async getRootCauseImpact(
+    repositoryId: string,
+    snapshotId: string,
+    candidateId: string
+  ): Promise<ImpactAnalysis> {
+    return request<ImpactAnalysis>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/root-causes/${encodeURIComponent(candidateId)}/impact`
+    );
+  },
+
+  /** List Phase 5.4 Prioritized Risk Assessments associated with an intelligence run's snapshot. */
+  async listRunRisks(
+    runId: string,
+    params?: {
+      riskTier?: string;
+      verificationStatus?: string;
+      candidateType?: string;
+      minConfidence?: number;
+      status?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<RiskListResponse> {
+    const query = new URLSearchParams();
+    if (params?.riskTier) query.set("risk_tier", params.riskTier);
+    if (params?.verificationStatus) query.set("verification_status", params.verificationStatus);
+    if (params?.candidateType) query.set("candidate_type", params.candidateType);
+    if (params?.minConfidence !== undefined) query.set("min_confidence", String(params.minConfidence));
+    if (params?.status) query.set("status", params.status);
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<RiskListResponse>(
+      `/v1/intelligence-runs/${encodeURIComponent(runId)}/risks?${query.toString()}`
+    );
+  },
+
+  /** List prioritized Risk Assessments strictly scoped to repository and snapshot. */
+  async listSnapshotRisks(
+    repositoryId: string,
+    snapshotId: string,
+    params?: {
+      riskTier?: string;
+      verificationStatus?: string;
+      candidateType?: string;
+      minConfidence?: number;
+      status?: string;
+      page?: number;
+      pageSize?: number;
+    }
+  ): Promise<RiskListResponse> {
+    const query = new URLSearchParams();
+    if (params?.riskTier) query.set("risk_tier", params.riskTier);
+    if (params?.verificationStatus) query.set("verification_status", params.verificationStatus);
+    if (params?.candidateType) query.set("candidate_type", params.candidateType);
+    if (params?.minConfidence !== undefined) query.set("min_confidence", String(params.minConfidence));
+    if (params?.status) query.set("status", params.status);
+    query.set("page", String(params?.page ?? 1));
+    query.set("page_size", String(params?.pageSize ?? 25));
+    return request<RiskListResponse>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/risks/prioritized?${query.toString()}`
+    );
+  },
+
+  /** Fetch one detailed Risk Assessment strictly scoped to repository and snapshot. */
+  async getSnapshotRiskDetail(
+    repositoryId: string,
+    snapshotId: string,
+    riskId: string
+  ): Promise<RiskAssessment> {
+    return request<RiskAssessment>(
+      `/v1/repositories/${encodeURIComponent(repositoryId)}/snapshots/${encodeURIComponent(snapshotId)}/risks/${encodeURIComponent(riskId)}`
     );
   },
 };
