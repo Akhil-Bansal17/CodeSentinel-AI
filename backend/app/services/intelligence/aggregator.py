@@ -772,3 +772,127 @@ class IntelligenceAggregatorService:
             "page_size": page_size,
             "summary": summary,
         }
+
+    # ------------------------------------------------------------------
+    # Phase 5.4 Impact Analysis & Risk Prioritization Extension
+    # ------------------------------------------------------------------
+
+    def analyze_impact(self, run: RepositoryIntelligenceRun, *, persist: bool = True):
+        """Evaluate bounded Phase 5.4 ImpactAnalysis records for run's snapshot."""
+        from backend.app.services.intelligence.impact_analyzer import ImpactAnalysisService
+
+        return ImpactAnalysisService(self.db).analyze_intelligence_run(
+            run.id, persist=persist
+        )
+
+    def get_run_impacts(
+        self,
+        run: RepositoryIntelligenceRun,
+        *,
+        impact_classification: Optional[str] = None,
+        entity_type: Optional[str] = None,
+        root_cause_candidate_id: Optional[str] = None,
+        status: Optional[str] = "active",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """List persisted ImpactAnalysis records for run's repository & snapshot safely."""
+        from backend.app.services.intelligence.impact_analyzer import ImpactAnalysisService
+
+        if not run.snapshot_id:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "summary": {
+                    "repository_id": run.repository_id,
+                    "snapshot_id": "",
+                    "active_analyses": 0,
+                    "obsolete_analyses": 0,
+                    "total_direct_entities": 0,
+                    "total_indirect_entities": 0,
+                    "by_classification": {},
+                },
+            }
+
+        service = ImpactAnalysisService(self.db)
+        items, total = service.list_impacts(
+            run.repository_id,
+            run.snapshot_id,
+            impact_classification=impact_classification,
+            entity_type=entity_type,
+            root_cause_candidate_id=root_cause_candidate_id,
+            status=status,
+            page=page,
+            page_size=page_size,
+        )
+        summary = service.get_impact_summary(run.repository_id, run.snapshot_id)
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": summary,
+        }
+
+    def assess_risks(self, run: RepositoryIntelligenceRun, *, persist: bool = True):
+        """Evaluate Phase 5.4 RiskAssessment prioritization for run's snapshot."""
+        from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
+
+        return RiskAssessmentService(self.db).assess_intelligence_run(
+            run.id, persist=persist
+        )
+
+    def get_run_risks(
+        self,
+        run: RepositoryIntelligenceRun,
+        *,
+        risk_tier: Optional[str] = None,
+        verification_status: Optional[str] = None,
+        candidate_type: Optional[str] = None,
+        min_confidence: Optional[float] = None,
+        status: Optional[str] = "active",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> Dict[str, Any]:
+        """List prioritized RiskAssessment records for run's repository & snapshot safely."""
+        from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
+
+        if not run.snapshot_id:
+            return {
+                "items": [],
+                "total": 0,
+                "page": page,
+                "page_size": page_size,
+                "summary": {
+                    "repository_id": run.repository_id,
+                    "snapshot_id": "",
+                    "active_assessments": 0,
+                    "obsolete_assessments": 0,
+                    "by_risk_tier": {},
+                    "by_verification_status": {},
+                    "by_confidence_tier": {},
+                },
+            }
+
+        service = RiskAssessmentService(self.db)
+        items, total = service.list_risks(
+            run.repository_id,
+            run.snapshot_id,
+            risk_tier=risk_tier,
+            verification_status=verification_status,
+            candidate_type=candidate_type,
+            min_confidence=min_confidence,
+            status=status,
+            page=page,
+            page_size=page_size,
+        )
+        summary = service.get_risk_summary(run.repository_id, run.snapshot_id)
+        return {
+            "items": items,
+            "total": total,
+            "page": page,
+            "page_size": page_size,
+            "summary": summary,
+        }
