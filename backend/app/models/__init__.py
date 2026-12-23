@@ -48,6 +48,11 @@ from backend.app.models.root_cause import (
     RootCauseCandidate,
     RootCauseEvidence,
 )
+from backend.app.models.impact_risk import (
+    ImpactAnalysis,
+    ImpactNode,
+    RiskAssessment,
+)
 
 __all__ = [
     "Base",
@@ -91,4 +96,7 @@ __all__ = [
     "CorrelationMembership",
     "RootCauseCandidate",
     "RootCauseEvidence",
+    "ImpactAnalysis",
+    "ImpactNode",
+    "RiskAssessment",
 ]
