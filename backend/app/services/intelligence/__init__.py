@@ -93,6 +93,26 @@ from backend.app.services.intelligence.risk_policy import (
     RiskEvidenceInput,
     RiskScoringPolicy,
 )
+from backend.app.services.intelligence.decision_contracts import (
+    DEFAULT_DECISION_POLICY_ID,
+    DEFAULT_DECISION_POLICY_VERSION,
+    DecisionActorContext,
+    DecisionConfidenceTier,
+    DecisionEvaluationInput,
+    DecisionExecutionResult,
+    DecisionImpactSnapshot,
+    DecisionOutcome,
+    DecisionReasonItem,
+    DecisionStatus,
+    EngineeringDecisionDraft,
+    ExistingRemediationContext,
+)
+from backend.app.services.intelligence.decision_identity import (
+    build_decision_key,
+    derive_decision_id,
+)
+from backend.app.services.intelligence.decision_policy import DecisionPolicy
+from backend.app.services.intelligence.decision_service import EngineeringDecisionService
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
@@ -188,4 +208,20 @@ __all__ = [
     "RiskScoringPolicy",
     "RiskStatus",
     "RiskTier",
+    "DEFAULT_DECISION_POLICY_ID",
+    "DEFAULT_DECISION_POLICY_VERSION",
+    "DecisionActorContext",
+    "DecisionConfidenceTier",
+    "DecisionEvaluationInput",
+    "DecisionExecutionResult",
+    "DecisionImpactSnapshot",
+    "DecisionOutcome",
+    "DecisionPolicy",
+    "DecisionReasonItem",
+    "DecisionStatus",
+    "EngineeringDecisionDraft",
+    "EngineeringDecisionService",
+    "ExistingRemediationContext",
+    "build_decision_key",
+    "derive_decision_id",
 ]
