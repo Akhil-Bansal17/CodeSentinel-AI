@@ -53,6 +53,7 @@ from backend.app.models.impact_risk import (
     ImpactNode,
     RiskAssessment,
 )
+from backend.app.models.decision import EngineeringDecision
 
 __all__ = [
     "Base",
@@ -99,4 +100,5 @@ __all__ = [
     "ImpactAnalysis",
     "ImpactNode",
     "RiskAssessment",
+    "EngineeringDecision",
 ]
