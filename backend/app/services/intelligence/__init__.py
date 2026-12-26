@@ -148,6 +148,10 @@ from backend.app.services.intelligence.strategy_identity import (
     build_strategy_key,
     derive_strategy_id,
 )
+from backend.app.services.intelligence.strategy_service import (
+    RemediationStrategyService,
+    StrategyPersistenceResult,
+)
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
@@ -288,4 +292,6 @@ __all__ = [
     "TechnicalSuitabilityTier",
     "build_strategy_key",
     "derive_strategy_id",
+    "RemediationStrategyService",
+    "StrategyPersistenceResult",
 ]
