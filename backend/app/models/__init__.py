@@ -54,6 +54,7 @@ from backend.app.models.impact_risk import (
     RiskAssessment,
 )
 from backend.app.models.decision import EngineeringDecision
+from backend.app.models.strategy import RemediationStrategy
 
 __all__ = [
     "Base",
@@ -101,4 +102,5 @@ __all__ = [
     "ImpactNode",
     "RiskAssessment",
     "EngineeringDecision",
+    "RemediationStrategy",
 ]
