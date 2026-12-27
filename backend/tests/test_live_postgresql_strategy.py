@@ -7,11 +7,11 @@ from typing import List
 import uuid
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
-from backend.app.core.exceptions import ConflictError
+from backend.app.core.exceptions import ConflictError, EntityValidationError, NotFoundError
 from backend.app.models import (
     AnalysisFinding,
     AnalysisRun,
@@ -21,11 +21,17 @@ from backend.app.models import (
     CodeIndexRun,
     DependencyRun,
     DependencyVulnerability,
+    EngineeringDecision,
+    ImpactAnalysis,
+    RemediationAudit,
+    RemediationProposal,
     RemediationStrategy,
+    RemediationValidation,
     Repository,
     RepositoryDependency,
     RepositoryFile,
     RepositorySnapshot,
+    RootCauseCandidate,
 )
 from backend.app.services.intelligence.correlation_engine import CorrelationEngine
 from backend.app.services.intelligence.decision_service import EngineeringDecisionService
@@ -34,6 +40,7 @@ from backend.app.services.intelligence.normalizer import IntelligenceNormalizati
 from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
 from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
 from backend.app.services.intelligence.strategy_contracts import (
+    StrategyActorContext,
     StrategyEligibilityTier,
     StrategySelectionStatus,
     StrategyStatus,
@@ -300,3 +307,348 @@ def test_pg_strategy_concurrency_selection_races_constraints_and_cascade(pg_stra
             ).all()
             == []
         )
+
+
+def test_pg_schema_indexes_and_version(pg_strat_session_factory):
+    """Verify PostgreSQL 16 version, schema table, indexes, unique constraints, and FKs."""
+    SessionFactory, _ = pg_strat_session_factory
+    with SessionFactory() as db:
+        pg_ver = db.execute(text("SELECT version()")).scalar_one()
+        assert "PostgreSQL 16" in pg_ver
+
+        inspector = inspect(db.get_bind())
+        assert "remediation_strategies" in inspector.get_table_names()
+
+        idx_names = {ix["name"] for ix in inspector.get_indexes("remediation_strategies")}
+        expected_indexes = {
+            "uq_rem_strat_active_selected_group",
+            "ix_rem_strat_repo_snap",
+            "ix_rem_strat_decision",
+            "ix_rem_strat_root_cause",
+            "ix_rem_strat_code",
+            "ix_rem_strat_elig_status",
+            "ix_rem_strat_sel_group",
+            "ix_rem_strat_policy",
+        }
+        assert expected_indexes.issubset(idx_names)
+
+        uqs = {uq["name"] for uq in inspector.get_unique_constraints("remediation_strategies")}
+        assert "uq_rem_strategy_identity" in uqs
+
+        cks = {ck["name"] for ck in inspector.get_check_constraints("remediation_strategies")}
+        assert "ck_rem_strat_no_select_rejected" in cks
+
+        fk_targets = {fk["referred_table"] for fk in inspector.get_foreign_keys("remediation_strategies")}
+        assert {
+            "repositories",
+            "repository_snapshots",
+            "engineering_decisions",
+            "root_cause_candidates",
+            "impact_analyses",
+            "risk_assessments",
+            "repository_intelligence_runs",
+            "remediation_strategies",
+        }.issubset(fk_targets)
+
+
+def test_pg_concurrent_reeval_and_human_selection_race(pg_strat_session_factory):
+    """Race evaluate_and_persist against select_strategy simultaneously and verify selection wins."""
+    SessionFactory, created_repo_ids = pg_strat_session_factory
+    repo_id, snap_id = _seed_pg_strategy_snapshot(SessionFactory, created_repo_ids)
+
+    with SessionFactory() as db:
+        svc = RemediationStrategyService(db)
+        svc.evaluate_and_persist(repo_id, snap_id, persist=True)
+        rows, _ = svc.list_strategies(repo_id, snap_id)
+        candidates = [
+            r
+            for r in rows
+            if r["eligibility_tier"] != StrategyEligibilityTier.REJECTED_UNSAFE_OR_UNSUPPORTED.value
+        ]
+        # Distinct strategies across distinct groups for 3 repeated race rounds
+        by_group = {}
+        for r in candidates:
+            by_group.setdefault(r["selection_group_key"], r)
+        targets = list(by_group.values())[:3]
+        assert len(targets) >= 2
+
+    actor = StrategyActorContext(actor_id="system:race_reviewer", actor_type="system")
+    for idx, tgt in enumerate(targets):
+        strat_id = tgt["id"]
+        rationale = f"Human winner during reeval race #{idx}"
+        barrier = threading.Barrier(2, timeout=10.0)
+
+        def _reeval():
+            barrier.wait()
+            with SessionFactory() as rdb:
+                return RemediationStrategyService(rdb).evaluate_and_persist(repo_id, snap_id, persist=True)
+
+        def _select():
+            barrier.wait()
+            with SessionFactory() as sdb:
+                return RemediationStrategyService(sdb).select_strategy(
+                    repo_id, snap_id, strat_id, actor=actor, rationale=rationale
+                )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_reeval)
+            f2 = pool.submit(_select)
+            f1.result()
+            f2.result()
+
+        with SessionFactory() as vdb:
+            final_row = RemediationStrategyService(vdb).get_strategy(repo_id, snap_id, strat_id)
+            assert final_row["selection_status"] == StrategySelectionStatus.SELECTED.value
+            assert final_row["selection_actor_id"] == "system:race_reviewer"
+            assert final_row["selection_rationale"] == rationale
+            assert final_row["selected_at"] is not None
+            assert final_row["status"] == StrategyStatus.ACTIVE.value
+
+
+def test_pg_concurrent_supersession_cycles_and_conflicts(pg_strat_session_factory):
+    """Race mutually opposing supersession calls A->B and B->A simultaneously under PG16."""
+    SessionFactory, created_repo_ids = pg_strat_session_factory
+    repo_id, snap_id = _seed_pg_strategy_snapshot(SessionFactory, created_repo_ids)
+
+    with SessionFactory() as db:
+        svc = RemediationStrategyService(db)
+        svc.evaluate_and_persist(repo_id, snap_id, persist=True)
+        rows, _ = svc.list_strategies(repo_id, snap_id)
+        eligible = [
+            r
+            for r in rows
+            if r["eligibility_tier"] != StrategyEligibilityTier.REJECTED_UNSAFE_OR_UNSUPPORTED.value
+        ]
+        s1_id = eligible[0]["id"]
+        s2_id = eligible[1]["id"]
+
+    barrier = threading.Barrier(2, timeout=10.0)
+
+    def _sup(old_id: str, new_id: str):
+        barrier.wait()
+        with SessionFactory() as db:
+            try:
+                res = RemediationStrategyService(db).supersede_strategy(
+                    repo_id, snap_id, old_id, new_id, reason=f"Supersede {old_id}->{new_id}"
+                )
+                return ("ok", res["id"])
+            except (EntityValidationError, ConflictError) as exc:
+                return ("blocked", type(exc).__name__)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f_ab = pool.submit(_sup, s1_id, s2_id)
+        f_ba = pool.submit(_sup, s2_id, s1_id)
+        res_ab = f_ab.result()
+        res_ba = f_ba.result()
+
+    statuses = sorted([res_ab[0], res_ba[0]])
+    assert statuses == ["blocked", "ok"]
+
+    with SessionFactory() as db:
+        r1 = RemediationStrategyService(db).get_strategy(repo_id, snap_id, s1_id)
+        r2 = RemediationStrategyService(db).get_strategy(repo_id, snap_id, s2_id)
+        # Exactly one active and one superseded; zero cycle
+        assert sorted([r1["status"], r2["status"]]) == [
+            StrategyStatus.ACTIVE.value,
+            StrategyStatus.SUPERSEDED.value,
+        ]
+        assert not (
+            r1["superseded_by_strategy_id"] == s2_id and r2["superseded_by_strategy_id"] == s1_id
+        )
+
+
+def test_pg_historical_integrity_policy_versions_and_no_action_preservation(pg_strat_session_factory):
+    """Verify multi-policy persistence, human rejection survival, and zero-strategy no_action preservation."""
+    SessionFactory, created_repo_ids = pg_strat_session_factory
+    repo_id, snap_id = _seed_pg_strategy_snapshot(SessionFactory, created_repo_ids)
+
+    actor = StrategyActorContext(actor_id="system:lead_eng", actor_type="system")
+    with SessionFactory() as db:
+        svc = RemediationStrategyService(db)
+        svc.evaluate_and_persist(repo_id, snap_id, policy_version="1.0.0", persist=True)
+        svc.evaluate_and_persist(repo_id, snap_id, policy_version="2.0.0", persist=True)
+
+        v1_rows, v1_total = svc.list_strategies(repo_id, snap_id, policy_version="1.0.0")
+        v2_rows, v2_total = svc.list_strategies(repo_id, snap_id, policy_version="2.0.0")
+        assert v1_total == v2_total and v1_total >= 3
+        assert {r["id"] for r in v1_rows}.isdisjoint({r["id"] for r in v2_rows})
+
+        elig_v1 = [
+            r
+            for r in v1_rows
+            if r["eligibility_tier"] != StrategyEligibilityTier.REJECTED_UNSAFE_OR_UNSUPPORTED.value
+        ]
+        picked_id = elig_v1[0]["id"]
+        rejected_id = next(
+            r["id"]
+            for r in elig_v1[1:]
+            if r["selection_group_key"] != elig_v1[0]["selection_group_key"]
+        )
+        svc.select_strategy(repo_id, snap_id, picked_id, actor=actor, rationale="Selected on v1")
+        svc.reject_strategy(repo_id, snap_id, rejected_id, actor=actor, reason="Human vetoed")
+
+        # Simulate upstream EngineeringDecision shifting to 'no_action' on one decision
+        dec = db.get(EngineeringDecision, elig_v1[0]["engineering_decision_id"])
+        dec.decision_outcome = "no_action"
+        db.commit()
+
+        # Re-evaluate v1.0.0: zero new strategies for no_action, NEVER deletes rows, preserves selected & human-rejected!
+        svc.evaluate_and_persist(repo_id, snap_id, policy_version="1.0.0", persist=True)
+
+        kept_selected = svc.get_strategy(repo_id, snap_id, picked_id)
+        kept_rejected = svc.get_strategy(repo_id, snap_id, rejected_id)
+        assert kept_selected["selection_status"] == StrategySelectionStatus.SELECTED.value
+        assert kept_selected["selection_rationale"] == "Selected on v1"
+        assert kept_rejected["selection_status"] == StrategySelectionStatus.REJECTED_BY_ACTOR.value
+        assert kept_rejected["human_rejection_reason"] == "Human vetoed"
+
+        # Verify v2.0.0 strategies remain intact & untouched
+        _, v2_still = svc.list_strategies(repo_id, snap_id, policy_version="2.0.0")
+        assert v2_still == v2_total
+
+
+def test_pg_adversarial_cross_repo_and_cross_snapshot_isolation(pg_strat_session_factory):
+    """Test deliberate cross-repository and cross-snapshot FK poisoning and operations on PG16."""
+    SessionFactory, created_repo_ids = pg_strat_session_factory
+    repo_a, snap_a = _seed_pg_strategy_snapshot(SessionFactory, created_repo_ids)
+    repo_b, snap_b = _seed_pg_strategy_snapshot(SessionFactory, created_repo_ids)
+
+    with SessionFactory() as db:
+        svc = RemediationStrategyService(db)
+        svc.evaluate_and_persist(repo_a, snap_a, persist=True)
+        svc.evaluate_and_persist(repo_b, snap_b, persist=True)
+        rows_b, _ = svc.list_strategies(repo_b, snap_b)
+        dec_b = db.scalar(select(EngineeringDecision).where(EngineeringDecision.repository_id == repo_b))
+        cand_b = db.scalar(select(RootCauseCandidate).where(RootCauseCandidate.repository_id == repo_b))
+        imp_b = db.scalar(select(ImpactAnalysis).where(ImpactAnalysis.repository_id == repo_b))
+        rows_a, _ = svc.list_strategies(repo_a, snap_a)
+
+        # 1. Repo A with Repo B snapshot
+        with pytest.raises(NotFoundError):
+            svc.list_strategies(repo_a, snap_b)
+        # 2. Repo A with Repo B decision
+        with pytest.raises(NotFoundError):
+            svc.evaluate_and_persist(repo_a, snap_a, engineering_decision_id=dec_b.id)
+        # 3. Cross-snapshot retrieval / selection / rejection / supersession
+        with pytest.raises(NotFoundError):
+            svc.get_strategy(repo_a, snap_a, rows_b[0]["id"])
+        with pytest.raises(NotFoundError):
+            svc.select_strategy(repo_a, snap_a, rows_b[0]["id"])
+        with pytest.raises(NotFoundError):
+            svc.reject_strategy(repo_a, snap_a, rows_b[0]["id"], reason="cross scope")
+        with pytest.raises(NotFoundError):
+            svc.supersede_strategy(repo_a, snap_a, rows_a[0]["id"], rows_b[0]["id"], reason="cross scope")
+
+        # 4. Poisoned EngineeringDecision inside Repo A/Snap A referencing Repo B RCA & ImpactAnalysis
+        poisoned_dec = EngineeringDecision(
+            id=str(uuid.uuid4()),
+            repository_id=repo_a,
+            snapshot_id=snap_a,
+            root_cause_candidate_id=cand_b.id,
+            impact_analysis_id=imp_b.id,
+            decision_key="e" * 64,
+            decision_outcome="action_required",
+            status="active",
+            title="Poisoned cross-scope decision",
+            explanation="Cross-repo poisoning test",
+            confidence_score=0.9,
+            confidence_tier="high",
+            policy_id="decision_policy",
+            policy_version="1.0.0",
+            last_evaluated_at=datetime.now(timezone.utc),
+        )
+        db.add(poisoned_dec)
+        db.commit()
+
+        # Evaluation for poisoned decision rejects cross-scope RCA/Impact and creates ZERO poisoned strategies
+        res_poison, _ = svc.evaluate_and_persist(
+            repo_a, snap_a, engineering_decision_id=poisoned_dec.id, persist=True
+        )
+        assert res_poison.rejected_cross_scope_count >= 1
+        assert res_poison.viable_strategies_count == 0
+        _, poison_list_total = svc.list_strategies(
+            repo_a, snap_a, engineering_decision_id=poisoned_dec.id, status=None
+        )
+        assert poison_list_total == 0
+
+
+def test_pg_phase7_immutability_and_no_execution(pg_strat_session_factory):
+    """Verify persisted Phase 7 proposals, validations, and audit trails remain untouched on PG16."""
+    SessionFactory, created_repo_ids = pg_strat_session_factory
+    repo_id, snap_id = _seed_pg_strategy_snapshot(SessionFactory, created_repo_ids)
+
+    with SessionFactory() as db:
+        finding = db.scalar(select(AnalysisFinding).where(AnalysisFinding.snapshot_id == snap_id))
+        prop = RemediationProposal(
+            id=str(uuid.uuid4()),
+            repository_id=repo_id,
+            snapshot_id=snap_id,
+            finding_id=finding.id,
+            finding_type="STATIC_ANALYSIS",
+            remediation_rule_id="FIX-PYSEC001-LITERAL-EVAL",
+            status="VALIDATED",
+            file_path="src/auth.py",
+            original_content_hash="1" * 64,
+            target_content_hash="2" * 64,
+            start_line=10,
+            end_line=10,
+            original_code_snippet="eval(x)",
+            proposed_code_snippet="ast.literal_eval(x)",
+            unified_diff="--- a/src/auth.py\n+++ b/src/auth.py\n",
+            rationale="Immutable Phase 7 baseline",
+            confidence="HIGH",
+            risk_level="LOW",
+        )
+        val = RemediationValidation(
+            id=str(uuid.uuid4()),
+            proposal_id=prop.id,
+            check_id="CHK-PG-1",
+            check_name="AST Syntax",
+            status="PASSED",
+            explanation="Clean AST",
+        )
+        aud = RemediationAudit(
+            id=str(uuid.uuid4()),
+            proposal_id=prop.id,
+            repository_id=repo_id,
+            action="PROPOSAL_CREATED",
+            actor="user",
+            details_json={"status": "VALIDATED"},
+        )
+        db.add_all([prop, val, aud])
+        db.commit()
+        before_snapshot = (
+            prop.id,
+            prop.status,
+            prop.unified_diff,
+            prop.original_content_hash,
+            prop.target_content_hash,
+            prop.applied_at,
+            prop.applied_by,
+        )
+
+    with SessionFactory() as db:
+        svc = RemediationStrategyService(db)
+        svc.evaluate_and_persist(repo_id, snap_id, persist=True)
+        rows, _ = svc.list_strategies(repo_id, snap_id)
+        elig = [
+            r
+            for r in rows
+            if r["eligibility_tier"] != StrategyEligibilityTier.REJECTED_UNSAFE_OR_UNSUPPORTED.value
+        ]
+        svc.select_strategy(repo_id, snap_id, elig[0]["id"], rationale="Test Phase 7 isolation")
+
+        after_prop = db.get(RemediationProposal, before_snapshot[0])
+        after_snapshot = (
+            after_prop.id,
+            after_prop.status,
+            after_prop.unified_diff,
+            after_prop.original_content_hash,
+            after_prop.target_content_hash,
+            after_prop.applied_at,
+            after_prop.applied_by,
+        )
+        assert after_snapshot == before_snapshot
+        assert len(after_prop.validations) == 1
+        assert len(after_prop.audits) == 1
+
