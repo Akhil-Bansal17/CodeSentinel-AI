@@ -11,7 +11,7 @@ import re
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import case, desc, select, update
+from sqlalchemy import case, desc, func, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -463,10 +463,15 @@ class RemediationStrategyService:
         if policy_version:
             conditions.append(RemediationStrategy.policy_version == policy_version)
 
-        total = len(
-            list(self.db.scalars(select(RemediationStrategy.id).where(*conditions)).all())
+        safe_page_size = max(1, min(page_size, STRATEGY_BATCH_SIZE))
+        safe_page = max(1, page)
+        total = int(
+            self.db.scalar(
+                select(func.count(RemediationStrategy.id)).where(*conditions)
+            )
+            or 0
         )
-        offset = max(0, (page - 1) * page_size)
+        offset = (safe_page - 1) * safe_page_size
         rows = list(
             self.db.scalars(
                 select(RemediationStrategy)
@@ -477,7 +482,7 @@ class RemediationStrategyService:
                     RemediationStrategy.strategy_code.asc(),
                 )
                 .offset(offset)
-                .limit(page_size)
+                .limit(safe_page_size)
             ).all()
         )
         return [self._serialize_row(r) for r in rows], total
@@ -694,6 +699,10 @@ class RemediationStrategyService:
                     return self._serialize_row(old_row)
                 raise ConflictError(
                     f"Strategy '{old_row.id}' was already superseded by '{old_row.superseded_by_strategy_id}'."
+                )
+            if old_row.status == StrategyStatus.OBSOLETE.value:
+                raise ConflictError(
+                    f"Cannot supersede obsolete strategy '{old_row.id}'."
                 )
 
             if new_row.status in (
@@ -1061,51 +1070,60 @@ class RemediationStrategyService:
                 ):
                     preserved_human += 1
 
-        if rows:
-            if self._is_postgresql():
-                self._upsert_postgresql(rows=rows)
-            else:
-                self._upsert_generic(rows=rows)
+        try:
+            if rows:
+                if self._is_postgresql():
+                    self._upsert_postgresql(rows=rows)
+                else:
+                    self._upsert_generic(rows=rows)
 
-        # Reconcile non-human-locked, active strategies removed within EXACT policy_id + policy_version
-        rec_conditions = [
-            RemediationStrategy.repository_id == repository_id,
-            RemediationStrategy.snapshot_id == snapshot_id,
-            RemediationStrategy.policy_id == policy_id,
-            RemediationStrategy.policy_version == policy_version,
-            RemediationStrategy.status == StrategyStatus.ACTIVE.value,
-            RemediationStrategy.selection_status.notin_(
-                [
-                    StrategySelectionStatus.SELECTED.value,
-                    StrategySelectionStatus.REJECTED_BY_ACTOR.value,
-                ]
-            ),
-        ]
-        if scoped_decision_id is not None:
-            rec_conditions.append(
-                RemediationStrategy.engineering_decision_id == scoped_decision_id
-            )
-        if active_keys:
-            rec_conditions.append(RemediationStrategy.strategy_key.notin_(active_keys))
-
-        obsolete_ids = list(
-            self.db.scalars(select(RemediationStrategy.id).where(*rec_conditions)).all()
-        )
-        if obsolete_ids:
-            for start in range(0, len(obsolete_ids), STRATEGY_BATCH_SIZE):
-                batch = obsolete_ids[start : start + STRATEGY_BATCH_SIZE]
-                self.db.execute(
-                    update(RemediationStrategy)
-                    .where(RemediationStrategy.id.in_(batch))
-                    .values(
-                        status=StrategyStatus.OBSOLETE.value,
-                        last_evaluated_at=evaluated_at,
-                        updated_at=evaluated_at,
-                    )
+            # Reconcile non-human-locked, active strategies removed within EXACT policy_id + policy_version
+            human_locked_statuses = [
+                StrategySelectionStatus.SELECTED.value,
+                StrategySelectionStatus.REJECTED_BY_ACTOR.value,
+            ]
+            rec_conditions = [
+                RemediationStrategy.repository_id == repository_id,
+                RemediationStrategy.snapshot_id == snapshot_id,
+                RemediationStrategy.policy_id == policy_id,
+                RemediationStrategy.policy_version == policy_version,
+                RemediationStrategy.status == StrategyStatus.ACTIVE.value,
+                RemediationStrategy.selection_status.notin_(human_locked_statuses),
+            ]
+            if scoped_decision_id is not None:
+                rec_conditions.append(
+                    RemediationStrategy.engineering_decision_id == scoped_decision_id
                 )
+            if active_keys:
+                rec_conditions.append(RemediationStrategy.strategy_key.notin_(active_keys))
 
-        self.db.commit()
-        return len(obsolete_ids), preserved_human
+            obsolete_ids = list(
+                self.db.scalars(select(RemediationStrategy.id).where(*rec_conditions)).all()
+            )
+            reconciled_count = 0
+            if obsolete_ids:
+                for start in range(0, len(obsolete_ids), STRATEGY_BATCH_SIZE):
+                    batch = obsolete_ids[start : start + STRATEGY_BATCH_SIZE]
+                    res = self.db.execute(
+                        update(RemediationStrategy)
+                        .where(
+                            RemediationStrategy.id.in_(batch),
+                            RemediationStrategy.status == StrategyStatus.ACTIVE.value,
+                            RemediationStrategy.selection_status.notin_(human_locked_statuses),
+                        )
+                        .values(
+                            status=StrategyStatus.OBSOLETE.value,
+                            last_evaluated_at=evaluated_at,
+                            updated_at=evaluated_at,
+                        )
+                    )
+                    reconciled_count += int(res.rowcount or 0)
+
+            self.db.commit()
+            return reconciled_count, preserved_human
+        except Exception:
+            self.db.rollback()
+            raise
 
     def _upsert_postgresql(self, *, rows: List[Dict[str, Any]]) -> None:
         human_or_superseded = (
