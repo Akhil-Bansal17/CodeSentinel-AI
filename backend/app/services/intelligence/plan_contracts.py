@@ -245,6 +245,10 @@ class PlanValidationGateDraft(BaseModel):
     supporting_evidence_ids: Tuple[str, ...] = Field(
         default_factory=tuple, max_length=MAX_PLAN_EVIDENCE_REFS
     )
+    triggering_conditions: Tuple[str, ...] = Field(
+        default_factory=tuple, max_length=MAX_PLAN_TEXT_ITEMS
+    )
+    unavailable_reason: Optional[str] = Field(default=None, max_length=1000)
     validation_completed: Literal[False] = False
 
     @model_validator(mode="after")
@@ -268,13 +272,21 @@ class PlanConflictRecord(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    conflict_key: Optional[str] = Field(default=None, min_length=64, max_length=64)
+    conflict_category: str = Field(default="general", min_length=1, max_length=48)
     conflict_code: str = Field(..., min_length=3, max_length=64)
     severity: PlanConflictSeverity
     involved_strategy_ids: Tuple[str, ...] = Field(
         ..., min_length=1, max_length=MAX_PLAN_STRATEGIES
     )
+    involved_decision_ids: Tuple[str, ...] = Field(
+        default_factory=tuple, max_length=MAX_PLAN_STRATEGIES
+    )
     involved_task_keys: Tuple[str, ...] = Field(
         default_factory=tuple, max_length=MAX_PLAN_TASKS
+    )
+    involved_gate_keys: Tuple[str, ...] = Field(
+        default_factory=tuple, max_length=MAX_PLAN_GATES
     )
     target_component: Optional[str] = Field(default=None, max_length=512)
     explanation: str = Field(..., min_length=5, max_length=1500)
@@ -475,6 +487,9 @@ class PlanTaskDraft(BaseModel):
     )
     depends_on_task_keys: Tuple[str, ...] = Field(
         default_factory=tuple, max_length=MAX_PLAN_TASKS
+    )
+    consolidation_reasons: Tuple[str, ...] = Field(
+        default_factory=tuple, max_length=MAX_PLAN_STRATEGIES
     )
     is_blocking: bool = True
     sequence_order: int = Field(default=0, ge=0)
