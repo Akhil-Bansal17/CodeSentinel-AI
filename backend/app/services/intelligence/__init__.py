@@ -203,6 +203,17 @@ from backend.app.services.intelligence.plan_task_catalog import (
     PlanUnsupportedStrategyError,
     PlanUnsupportedTemplateError,
 )
+from backend.app.services.intelligence.plan_conflict_detector import (
+    PlanConflictDetector,
+    build_conflict_key,
+)
+from backend.app.services.intelligence.plan_readiness_validator import (
+    PlanReadinessFinding,
+    PlanReadinessOutcome,
+    PlanReadinessReport,
+    PlanReadinessValidator,
+)
+from backend.app.services.intelligence.plan_composer import PlanComposer
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
@@ -388,4 +399,11 @@ __all__ = [
     "derive_gate_id",
     "derive_plan_id",
     "derive_task_id",
+    "PlanComposer",
+    "PlanConflictDetector",
+    "PlanReadinessFinding",
+    "PlanReadinessOutcome",
+    "PlanReadinessReport",
+    "PlanReadinessValidator",
+    "build_conflict_key",
 ]
