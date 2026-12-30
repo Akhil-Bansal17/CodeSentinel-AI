@@ -214,6 +214,13 @@ from backend.app.services.intelligence.plan_readiness_validator import (
     PlanReadinessValidator,
 )
 from backend.app.services.intelligence.plan_composer import PlanComposer
+from backend.app.services.intelligence.remediation_plan_service import (
+    PlanApprovalAttestation,
+    PlanPersistenceResult,
+    RemediationPlanService,
+    TaskCompletionAttestation,
+    TrustedValidationEvidence,
+)
 from backend.app.services.intelligence.orchestrator import (
     ALL_INTELLIGENCE_CAPABILITIES,
     CAPABILITY_SPECS,
@@ -406,4 +413,9 @@ __all__ = [
     "PlanReadinessReport",
     "PlanReadinessValidator",
     "build_conflict_key",
+    "PlanApprovalAttestation",
+    "PlanPersistenceResult",
+    "RemediationPlanService",
+    "TaskCompletionAttestation",
+    "TrustedValidationEvidence",
 ]
