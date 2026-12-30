@@ -55,6 +55,26 @@ from backend.app.models.impact_risk import (
 )
 from backend.app.models.decision import EngineeringDecision
 from backend.app.models.strategy import RemediationStrategy
+from backend.app.models.plan import (
+    RemediationPlan,
+    RemediationPlanConflict,
+    RemediationPlanDecision,
+    RemediationPlanGateEvent,
+    RemediationPlanLifecycleEvent,
+    RemediationPlanReadinessFinding,
+    RemediationPlanRevision,
+    RemediationPlanStrategy,
+    RemediationPlanTask,
+    RemediationPlanTaskDependency,
+    RemediationPlanTaskLifecycleEvent,
+    RemediationPlanValidationGate,
+    TERMINAL_GATE_STATUSES,
+    TERMINAL_PLAN_STATUSES,
+    TERMINAL_TASK_STATUSES,
+    VALID_GATE_TRANSITIONS,
+    VALID_PLAN_TRANSITIONS,
+    VALID_TASK_TRANSITIONS,
+)
 
 __all__ = [
     "Base",
@@ -103,4 +123,22 @@ __all__ = [
     "RiskAssessment",
     "EngineeringDecision",
     "RemediationStrategy",
+    "RemediationPlan",
+    "RemediationPlanRevision",
+    "RemediationPlanDecision",
+    "RemediationPlanStrategy",
+    "RemediationPlanTask",
+    "RemediationPlanTaskDependency",
+    "RemediationPlanValidationGate",
+    "RemediationPlanConflict",
+    "RemediationPlanReadinessFinding",
+    "RemediationPlanLifecycleEvent",
+    "RemediationPlanTaskLifecycleEvent",
+    "RemediationPlanGateEvent",
+    "VALID_PLAN_TRANSITIONS",
+    "TERMINAL_PLAN_STATUSES",
+    "VALID_TASK_TRANSITIONS",
+    "TERMINAL_TASK_STATUSES",
+    "VALID_GATE_TRANSITIONS",
+    "TERMINAL_GATE_STATUSES",
 ]
