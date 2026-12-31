@@ -1,24 +1,23 @@
-"""Live PostgreSQL 16 Migration, Concurrency & Constraint Tests for Phase 5.5.3c."""
+"""Live PostgreSQL 16 Migration, Concurrency & Constraint Tests for Phase 5.5.3c/5.5.3d."""
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 import threading
+import time
 from typing import List
 import uuid
 
 from alembic import command
 from alembic.config import Config
 import pytest
-from sqlalchemy import create_engine, inspect, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.core.exceptions import ConflictError
 from backend.app.models import (
     AnalysisFinding,
     AnalysisRun,
-    EngineeringDecision,
     RemediationPlan,
     RemediationPlanConflict,
     RemediationPlanDecision,
@@ -38,12 +37,18 @@ from backend.app.models import (
 )
 from backend.app.services.intelligence import (
     CorrelationEngine,
+    DEFAULT_PLAN_TASK_CATALOG,
     EngineeringDecisionService,
     ImpactAnalysisService,
     IntelligenceNormalizationPipeline,
     PlanActorContext,
+    PlanApprovalAttestation,
+    PlanComposer,
+    PlanCompositionInput,
     PlanGateStatus,
+    PlanScope,
     PlanStatus,
+    PlanTaskCatalog,
     PlanTaskStatus,
     RemediationPlanService,
     RemediationStrategyService,
@@ -65,14 +70,13 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 def pg_plan_session_factory():
-    engine = create_engine(POSTGRES_TEST_URL, pool_pre_ping=True, pool_size=12, max_overflow=12)
+    engine = create_engine(POSTGRES_TEST_URL, pool_pre_ping=True, pool_size=16, max_overflow=16)
     SessionFactory = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     created_repo_ids: List[str] = []
     yield SessionFactory, created_repo_ids
 
     with SessionFactory() as db:
         for rid in created_repo_ids:
-            # Clean up RESTRICT-protected remediation plan children in strict dependency order
             db.query(RemediationPlanGateEvent).filter(RemediationPlanGateEvent.repository_id == rid).delete()
             db.query(RemediationPlanTaskLifecycleEvent).filter(RemediationPlanTaskLifecycleEvent.repository_id == rid).delete()
             db.query(RemediationPlanLifecycleEvent).filter(RemediationPlanLifecycleEvent.repository_id == rid).delete()
@@ -107,7 +111,7 @@ def _seed_pg_plan_snapshot(SessionFactory, created_repo_ids: List[str]):
             repository_id=repo.id,
             status="completed",
             branch="main",
-            commit_sha="pg553c",
+            commit_sha="pg553d",
             started_at=now,
             completed_at=now,
             file_count=1,
@@ -183,23 +187,28 @@ def _seed_pg_plan_snapshot(SessionFactory, created_repo_ids: List[str]):
         return repo.id, snap.id, s.id
 
 
-def test_pg_alembic_0018_upgrade_downgrade_reupgrade():
+def test_pg_alembic_0019_upgrade_populated_downgrade_reupgrade():
     repo_root = Path(__file__).resolve().parent.parent.parent
     cfg = Config(str(repo_root / "backend" / "alembic.ini"))
     cfg.set_main_option("sqlalchemy.url", POSTGRES_TEST_URL)
 
-    command.upgrade(cfg, "0018_2_0_phase5_5_3")
+    command.upgrade(cfg, "0019_2_0_phase5_5_3d")
     eng = create_engine(POSTGRES_TEST_URL)
     insp = inspect(eng)
     assert "remediation_plans" in insp.get_table_names()
     assert "remediation_plan_revisions" in insp.get_table_names()
+
+    # Verify native JSONB columns on PostgreSQL 16
+    rev_cols = {c["name"]: str(c["type"]).upper() for c in insp.get_columns("remediation_plan_revisions")}
+    assert "JSONB" in rev_cols["task_spec_snapshot_json"]
     eng.dispose()
 
     command.downgrade(cfg, "0017_2_0_phase5_5_2")
-    command.upgrade(cfg, "0018_2_0_phase5_5_3")
+    command.upgrade(cfg, "0019_2_0_phase5_5_3d")
+    command.upgrade(cfg, "head")
 
 
-def test_pg_plan_concurrent_creation_revisions_and_transitions(pg_plan_session_factory):
+def test_pg_plan_concurrent_creation_revisions_and_lifecycle_races(pg_plan_session_factory):
     SessionFactory, created_repo_ids = pg_plan_session_factory
     repo_id, snap_id, strat_id = _seed_pg_plan_snapshot(SessionFactory, created_repo_ids)
 
@@ -220,13 +229,90 @@ def test_pg_plan_concurrent_creation_revisions_and_transitions(pg_plan_session_f
     assert len({r.revision_id for r in results}) == 1
     plan_id = results[0].plan_id
 
-    # 2. Concurrent gate passes on same gate -> strictly one succeeds, others hit ConflictError
+    # 2. Concurrent revision creation with optimistic expected_plan_version -> strictly one succeeds
     with SessionFactory() as db:
         svc = RemediationPlanService(db)
         plan, rev = svc.get_plan(repo_id, snap_id, plan_id)
+        base_ver = plan.version_number
+
+    rev_barrier = threading.Barrier(2, timeout=10.0)
+
+    def _rev_worker(idx: int):
+        rev_barrier.wait()
+        with SessionFactory() as db:
+            try:
+                RemediationPlanService(db).create_revision(
+                    repo_id,
+                    snap_id,
+                    plan_id,
+                    revision_reason=f"Concurrent replan worker {idx}",
+                    expected_plan_version=base_ver,
+                )
+                return "ok"
+            except ConflictError:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        rev_outcomes = list(pool.map(_rev_worker, range(2)))
+    assert sorted(rev_outcomes) == ["conflict", "ok"]
+
+    # 3. Concurrent plan approval race & concurrent task start/cancel race & concurrent gate pass race
+    with SessionFactory() as db:
+        svc = RemediationPlanService(db)
+        plan, rev = svc.get_plan(repo_id, snap_id, plan_id)
+        tasks = svc.list_tasks(repo.id if False else repo_id, snap_id, rev.id)
         gates = svc.list_validation_gates(repo_id, snap_id, rev.id)
-        gate = gates[0]
+        task0 = tasks[0]
+        gate0 = gates[0]
         human = PlanActorContext(actor_id="pg:reviewer", actor_type="human")
+
+    app_barrier = threading.Barrier(2, timeout=10.0)
+
+    def _approve_worker(idx: int):
+        app_barrier.wait()
+        with SessionFactory() as db:
+            try:
+                RemediationPlanService(db).transition_plan_status(
+                    repo_id,
+                    snap_id,
+                    plan_id,
+                    new_status=PlanStatus.APPROVED,
+                    reason=f"Approve worker {idx}",
+                    actor=human,
+                    expected_version=plan.version_number,
+                    approval_attestation=PlanApprovalAttestation(
+                        approver=human, rationale=f"Approval {idx}"
+                    ),
+                )
+                return "ok"
+            except ConflictError:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(_approve_worker, range(2))) == ["conflict", "ok"]
+
+    t_barrier = threading.Barrier(2, timeout=10.0)
+
+    def _task_worker(idx: int):
+        t_barrier.wait()
+        with SessionFactory() as db:
+            try:
+                target_st = PlanTaskStatus.IN_PROGRESS if idx == 0 else PlanTaskStatus.CANCELLED
+                RemediationPlanService(db).transition_task_status(
+                    repo_id,
+                    snap_id,
+                    task0.id,
+                    new_status=target_st,
+                    reason=f"Task race {idx}",
+                    actor=human,
+                    expected_version=task0.version_number,
+                )
+                return "ok"
+            except ConflictError:
+                return "conflict"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(_task_worker, range(2))) == ["conflict", "ok"]
 
     g_barrier = threading.Barrier(2, timeout=10.0)
 
@@ -237,11 +323,11 @@ def test_pg_plan_concurrent_creation_revisions_and_transitions(pg_plan_session_f
                 RemediationPlanService(db).transition_gate_status(
                     repo_id,
                     snap_id,
-                    gate.id,
+                    gate0.id,
                     new_status=PlanGateStatus.PASSED,
-                    reason=f"Worker {idx}",
+                    reason=f"Gate worker {idx}",
                     actor=human,
-                    expected_version=gate.version_number,
+                    expected_version=gate0.version_number,
                     validation_evidence=TrustedValidationEvidence(
                         evidence_source="test_runner",
                         evidence_record_id=f"pg-run-{idx}",
@@ -256,5 +342,4 @@ def test_pg_plan_concurrent_creation_revisions_and_transitions(pg_plan_session_f
                 return "conflict"
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        outcomes = list(pool.map(_gate_worker, range(2)))
-    assert sorted(outcomes) == ["conflict", "ok"]
+        assert sorted(pool.map(_gate_worker, range(2))) == ["conflict", "ok"]
