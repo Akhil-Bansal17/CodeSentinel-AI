@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Set, Tuple
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -628,7 +628,10 @@ class RemediationPlanService:
                         raise ConflictError(
                             f"Immutable revision identity '{draft.plan_key}' already exists with a different specification digest."
                         )
-                    return self._build_idempotent_result(existing_rev)
+                    res_idem = self._build_idempotent_result(existing_rev)
+                    if commit:
+                        self.db.commit()
+                    return res_idem
 
                 existing_plan_stmt = select(RemediationPlan).where(
                     RemediationPlan.repository_id == draft.repository_id,
@@ -688,7 +691,10 @@ class RemediationPlanService:
                         )
                         if clash_rev is not None:
                             if clash_rev.specification_digest == spec_digest:
-                                return self._build_idempotent_result(clash_rev)
+                                res_idem = self._build_idempotent_result(clash_rev)
+                                if commit:
+                                    self.db.commit()
+                                return res_idem
                             raise ConflictError(
                                 f"Plan revision {draft.plan_revision} already exists with different content."
                             )
@@ -841,6 +847,7 @@ class RemediationPlanService:
                             created_at=now,
                         )
                     )
+                self.db.flush()
 
                 # Normalized plan-to-strategy rows
                 for sid in sorted(draft.selected_strategy_ids):
@@ -1216,7 +1223,10 @@ class RemediationPlanService:
             )
             if existing_rev is not None:
                 if existing_rev.specification_digest == spec_digest:
-                    return self._build_idempotent_result(existing_rev)
+                    res_idem = self._build_idempotent_result(existing_rev)
+                    if commit:
+                        self.db.commit()
+                    return res_idem
                 raise ConflictError(
                     f"Concurrent immutable revision collision on '{draft.plan_key}' with differing specification."
                 ) from exc
@@ -1230,46 +1240,31 @@ class RemediationPlanService:
     def _build_idempotent_result(self, rev_row: RemediationPlanRevision) -> PlanPersistenceResult:
         plan_row = self.db.get(RemediationPlan, rev_row.plan_id)
         summary_dict = rev_row.readiness_summary_json or {}
-        tasks_cnt = int(
-            self.db.scalar(
-                select(func.count()).select_from(RemediationPlanTask).where(
-                    RemediationPlanTask.plan_revision_id == rev_row.id
-                )
+        counts_row = self.db.execute(
+            select(
+                select(func.count())
+                .select_from(RemediationPlanTask)
+                .where(RemediationPlanTask.plan_revision_id == rev_row.id)
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(RemediationPlanTaskDependency)
+                .where(RemediationPlanTaskDependency.plan_revision_id == rev_row.id)
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(RemediationPlanValidationGate)
+                .where(RemediationPlanValidationGate.plan_revision_id == rev_row.id)
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(RemediationPlanConflict)
+                .where(RemediationPlanConflict.plan_revision_id == rev_row.id)
+                .scalar_subquery(),
+                select(func.count())
+                .select_from(RemediationPlanReadinessFinding)
+                .where(RemediationPlanReadinessFinding.plan_revision_id == rev_row.id)
+                .scalar_subquery(),
             )
-            or 0
-        )
-        deps_cnt = int(
-            self.db.scalar(
-                select(func.count()).select_from(RemediationPlanTaskDependency).where(
-                    RemediationPlanTaskDependency.plan_revision_id == rev_row.id
-                )
-            )
-            or 0
-        )
-        gates_cnt = int(
-            self.db.scalar(
-                select(func.count()).select_from(RemediationPlanValidationGate).where(
-                    RemediationPlanValidationGate.plan_revision_id == rev_row.id
-                )
-            )
-            or 0
-        )
-        confs_cnt = int(
-            self.db.scalar(
-                select(func.count()).select_from(RemediationPlanConflict).where(
-                    RemediationPlanConflict.plan_revision_id == rev_row.id
-                )
-            )
-            or 0
-        )
-        rf_cnt = int(
-            self.db.scalar(
-                select(func.count()).select_from(RemediationPlanReadinessFinding).where(
-                    RemediationPlanReadinessFinding.plan_revision_id == rev_row.id
-                )
-            )
-            or 0
-        )
+        ).one()
+        tasks_cnt, deps_cnt, gates_cnt, confs_cnt, rf_cnt = (int(x or 0) for x in counts_row)
         carried = tuple(
             sorted(
                 self.db.scalars(
@@ -1843,13 +1838,24 @@ class RemediationPlanService:
                         self.db.scalar(
                             select(func.count()).select_from(RemediationPlanValidationGate).where(
                                 RemediationPlanValidationGate.plan_revision_id == rev.id,
-                                RemediationPlanValidationGate.requirement_level.in_(
-                                    [
-                                        GateRequirementLevel.REQUIRED.value,
-                                        GateRequirementLevel.CONDITIONAL.value,
-                                    ]
+                                or_(
+                                    and_(
+                                        RemediationPlanValidationGate.requirement_level
+                                        == GateRequirementLevel.REQUIRED.value,
+                                        RemediationPlanValidationGate.status
+                                        != PlanGateStatus.PASSED.value,
+                                    ),
+                                    and_(
+                                        RemediationPlanValidationGate.requirement_level
+                                        == GateRequirementLevel.CONDITIONAL.value,
+                                        RemediationPlanValidationGate.status.notin_(
+                                            [
+                                                PlanGateStatus.PASSED.value,
+                                                PlanGateStatus.SKIPPED.value,
+                                            ]
+                                        ),
+                                    ),
                                 ),
-                                RemediationPlanValidationGate.status != PlanGateStatus.PASSED.value,
                             )
                         )
                         or 0
