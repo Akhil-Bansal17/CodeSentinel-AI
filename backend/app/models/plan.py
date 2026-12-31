@@ -436,6 +436,15 @@ class RemediationPlanStrategy(Base):
             ondelete="RESTRICT",
             name="fk_rem_plan_strat_plan_scope",
         ),
+        ForeignKeyConstraint(
+            ["plan_revision_id", "engineering_decision_id"],
+            [
+                "remediation_plan_decisions.plan_revision_id",
+                "remediation_plan_decisions.engineering_decision_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_rem_plan_strat_dec_rev",
+        ),
         UniqueConstraint(
             "plan_revision_id",
             "remediation_strategy_id",
@@ -688,7 +697,17 @@ class RemediationPlanValidationGate(Base, TimestampMixin):
             ondelete="RESTRICT",
             name="fk_rem_plan_gate_plan_scope",
         ),
+        ForeignKeyConstraint(
+            ["primary_task_id", "plan_revision_id"],
+            [
+                "remediation_plan_tasks.id",
+                "remediation_plan_tasks.plan_revision_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_rem_plan_gate_task_rev",
+        ),
         UniqueConstraint("plan_revision_id", "gate_key", name="uq_rem_plan_gate_rev_key"),
+        UniqueConstraint("id", "plan_revision_id", name="uq_rem_plan_gate_id_rev"),
         CheckConstraint(f"status IN ({_GATE_STATUS_VALUES})", name="ck_rem_plan_gate_status"),
         CheckConstraint(
             f"requirement_level IN ({_GATE_REQ_VALUES})",
@@ -917,6 +936,15 @@ class RemediationPlanTaskLifecycleEvent(Base):
             ondelete="RESTRICT",
             name="fk_rem_plan_tev_rev_scope",
         ),
+        ForeignKeyConstraint(
+            ["task_id", "plan_revision_id"],
+            [
+                "remediation_plan_tasks.id",
+                "remediation_plan_tasks.plan_revision_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_rem_plan_tev_task_rev",
+        ),
         UniqueConstraint("task_id", "sequence_no", name="uq_rem_plan_task_event_seq"),
         CheckConstraint("sequence_no >= 1", name="ck_rem_plan_task_event_seq_pos"),
         Index("ix_rem_plan_tev_task_seq", "task_id", "sequence_no"),
@@ -971,6 +999,15 @@ class RemediationPlanGateEvent(Base):
             ],
             ondelete="RESTRICT",
             name="fk_rem_plan_gev_rev_scope",
+        ),
+        ForeignKeyConstraint(
+            ["gate_id", "plan_revision_id"],
+            [
+                "remediation_plan_validation_gates.id",
+                "remediation_plan_validation_gates.plan_revision_id",
+            ],
+            ondelete="RESTRICT",
+            name="fk_rem_plan_gev_gate_rev",
         ),
         UniqueConstraint("gate_id", "sequence_no", name="uq_rem_plan_gate_event_seq"),
         CheckConstraint("sequence_no >= 1", name="ck_rem_plan_gate_event_seq_pos"),
