@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from pathlib import Path
+import time
 import uuid
 
 from alembic import command
@@ -54,9 +55,11 @@ from backend.app.services.intelligence import (
     PlanApprovalAttestation,
     PlanComposer,
     PlanCompositionInput,
+    PlanGateCategory,
     PlanGateStatus,
     PlanScope,
     PlanStatus,
+    PlanTaskCatalog,
     PlanTaskStatus,
     RemediationPlanService,
     RemediationStrategyService,
@@ -69,7 +72,9 @@ from backend.app.services.intelligence import (
     StrategyStatus,
     TaskCompletionAttestation,
     TrustedValidationEvidence,
+    DEFAULT_PLAN_TASK_CATALOG,
 )
+from backend.app.services.intelligence.plan_contracts import GateRequirementLevel
 
 
 @pytest.fixture
@@ -338,22 +343,35 @@ def _mk_trusted_evidence(actor_id: str = "ci:github-actions") -> TrustedValidati
 # ======================================================================
 
 
-def test_alembic_0018_upgrade_downgrade_reupgrade_sqlite(tmp_path: Path):
-    db_file = tmp_path / "alembic_553c.db"
+def test_alembic_0019_upgrade_populated_downgrade_reupgrade_sqlite(tmp_path: Path):
+    db_file = tmp_path / "alembic_553d.db"
     repo_root = Path(__file__).resolve().parent.parent.parent
     ini_path = repo_root / "backend" / "alembic.ini"
     cfg = Config(str(ini_path))
     cfg.set_main_option("sqlalchemy.url", f"sqlite:///{db_file.as_posix()}")
 
-    # Upgrade to previous head 0017_2_0_phase5_5_2, then 0018_2_0_phase5_5_3
+    # Upgrade to previous head 0017_2_0_phase5_5_2 and seed pre-existing repo row
     command.upgrade(cfg, "0017_2_0_phase5_5_2")
     eng = create_engine(f"sqlite:///{db_file.as_posix()}")
     insp = inspect(eng)
     assert "remediation_strategies" in insp.get_table_names()
     assert "remediation_plans" not in insp.get_table_names()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    pre_repo_id = str(uuid.uuid4())
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO repositories (id, name, source_type, source_identifier, status, created_at, updated_at) "
+                "VALUES (:id, 'populated-repo', 'local', '/tmp/pop', 'completed', :ts, :ts)"
+            ),
+            {"id": pre_repo_id, "ts": now_iso},
+        )
     eng.dispose()
 
+    # Upgrade 0017 -> 0018 -> 0019 head and repeat idempotently
     command.upgrade(cfg, "0018_2_0_phase5_5_3")
+    command.upgrade(cfg, "0019_2_0_phase5_5_3d")
+    command.upgrade(cfg, "head")
     eng = create_engine(f"sqlite:///{db_file.as_posix()}")
     insp = inspect(eng)
     expected_tables = {
@@ -371,16 +389,25 @@ def test_alembic_0018_upgrade_downgrade_reupgrade_sqlite(tmp_path: Path):
         "remediation_plan_gate_events",
     }
     assert expected_tables.issubset(set(insp.get_table_names()))
+    with eng.connect() as conn:
+        row_cnt = conn.execute(
+            text("SELECT COUNT(*) FROM repositories WHERE id = :id"),
+            {"id": pre_repo_id},
+        ).scalar_one()
+        assert row_cnt == 1
     eng.dispose()
 
-    # Downgrade cleanly back to 0017 and re-upgrade to 0018
+    # Downgrade cleanly back to 0018 -> 0017 preserving existing populated repository
     command.downgrade(cfg, "0017_2_0_phase5_5_2")
     eng = create_engine(f"sqlite:///{db_file.as_posix()}")
     insp = inspect(eng)
     assert expected_tables.isdisjoint(set(insp.get_table_names()))
+    with eng.connect() as conn:
+        assert conn.execute(text("SELECT COUNT(*) FROM repositories WHERE id = :id"), {"id": pre_repo_id}).scalar_one() == 1
     eng.dispose()
 
-    command.upgrade(cfg, "0018_2_0_phase5_5_3")
+    # Re-upgrade cleanly to 0019
+    command.upgrade(cfg, "0019_2_0_phase5_5_3d")
     eng = create_engine(f"sqlite:///{db_file.as_posix()}")
     insp = inspect(eng)
     assert expected_tables.issubset(set(insp.get_table_names()))
@@ -836,3 +863,427 @@ def test_transaction_rollback_and_outer_session_boundary(db_session):
     assert len(db_session.scalars(select(RemediationPlan)).all()) == 0
     assert len(db_session.scalars(select(RemediationPlanRevision)).all()) == 0
     assert len(db_session.scalars(select(RemediationPlanTask)).all()) == 0
+
+
+def test_failure_injection_mid_persistence_rolls_back_atomically(db_session, monkeypatch):
+    repo, snap, selected = _seed_snapshot_with_selected_strategies(db_session)
+    svc = RemediationPlanService(db_session)
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("Simulated mid-transaction failure during lifecycle event flush")
+
+    monkeypatch.setattr(RemediationPlanService, "_append_plan_event", _boom)
+
+    with pytest.raises(RuntimeError, match="Simulated mid-transaction failure"):
+        svc.compose_and_persist(
+            repo.id,
+            snap.id,
+            selected_strategy_ids=[selected[0].id],
+        )
+
+    assert len(db_session.scalars(select(RemediationPlan)).all()) == 0
+    assert len(db_session.scalars(select(RemediationPlanRevision)).all()) == 0
+    assert len(db_session.scalars(select(RemediationPlanDecision)).all()) == 0
+    assert len(db_session.scalars(select(RemediationPlanStrategy)).all()) == 0
+    assert len(db_session.scalars(select(RemediationPlanTask)).all()) == 0
+    assert len(db_session.scalars(select(RemediationPlanValidationGate)).all()) == 0
+    assert len(db_session.scalars(select(RemediationPlanLifecycleEvent)).all()) == 0
+
+
+def test_database_constraints_block_cross_revision_and_cross_decision_corruption(db_session):
+    repo, snap, selected = _seed_snapshot_with_selected_strategies(db_session)
+    action_strats = [s for s in selected if s.requires_code_modification]
+    strat_a = action_strats[0]
+    svc = RemediationPlanService(db_session)
+
+    res1 = svc.compose_and_persist(repo.id, snap.id, selected_strategy_ids=[strat_a.id])
+    plan, rev1 = svc.get_plan(repo.id, snap.id, res1.plan_id)
+    tasks_r1 = svc.list_tasks(repo.id, snap.id, rev1.id)
+    gates_r1 = svc.list_validation_gates(repo.id, snap.id, rev1.id)
+
+    res2 = svc.create_revision(
+        repo.id,
+        snap.id,
+        plan.id,
+        revision_reason="Create rev2 for cross-revision FK tests.",
+        carry_over_completed_tasks=False,
+    )
+    tasks_r2 = svc.list_tasks(repo.id, snap.id, res2.revision_id)
+    other_dec = next(
+        d
+        for d in db_session.scalars(
+            select(EngineeringDecision).where(
+                EngineeringDecision.repository_id == repo.id,
+                EngineeringDecision.snapshot_id == snap.id,
+                EngineeringDecision.id != strat_a.engineering_decision_id,
+            )
+        ).all()
+    )
+
+    # 1. Cross-revision task dependency MUST fail DB FK constraint
+    db_session.add(
+        RemediationPlanTaskDependency(
+            id=str(uuid.uuid4()),
+            plan_revision_id=res2.revision_id,
+            plan_id=plan.id,
+            repository_id=repo.id,
+            snapshot_id=snap.id,
+            upstream_task_id=tasks_r1[0].id,
+            downstream_task_id=tasks_r2[0].id,
+            dependency_type="blocking",
+            dependency_rationale="Cross-revision illegal edge",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+    db_session.rollback()
+
+    # 2. Gate primary_task_id pointing across revisions MUST fail DB FK constraint
+    db_session.add(
+        RemediationPlanValidationGate(
+            id=str(uuid.uuid4()),
+            plan_revision_id=res2.revision_id,
+            plan_id=plan.id,
+            repository_id=repo.id,
+            snapshot_id=snap.id,
+            gate_key="f" * 64,
+            gate_category="unit_test",
+            requirement_level="required",
+            status="pending",
+            title="Cross-rev gate",
+            description="Illegal primary_task_id cross revision",
+            check_target="src/auth.py",
+            failure_behavior="block_completion",
+            primary_task_id=tasks_r1[0].id,
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+    db_session.rollback()
+
+    # 3. Strategy attaching unrelated decision not in revision MUST fail fk_rem_plan_strat_dec_rev
+    db_session.add(
+        RemediationPlanStrategy(
+            id=str(uuid.uuid4()),
+            plan_revision_id=res2.revision_id,
+            plan_id=plan.id,
+            repository_id=repo.id,
+            snapshot_id=snap.id,
+            remediation_strategy_id=strat_a.id,
+            engineering_decision_id=other_dec.id,
+            strategy_key=strat_a.strategy_key,
+            strategy_code=strat_a.strategy_code,
+            strategy_category=strat_a.strategy_category,
+            strategy_policy_version=strat_a.policy_version,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+    db_session.rollback()
+
+    # 4. Task & Gate audit events referencing task/gate across revisions MUST fail DB FK constraint
+    db_session.add(
+        RemediationPlanTaskLifecycleEvent(
+            id=str(uuid.uuid4()),
+            task_id=tasks_r1[0].id,
+            plan_revision_id=res2.revision_id,
+            plan_id=plan.id,
+            repository_id=repo.id,
+            snapshot_id=snap.id,
+            sequence_no=99,
+            previous_state="pending",
+            new_state="cancelled",
+            transition_reason="Illegal cross-rev task event",
+            actor_id="tester",
+            actor_type="human",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+    db_session.rollback()
+
+    db_session.add(
+        RemediationPlanGateEvent(
+            id=str(uuid.uuid4()),
+            gate_id=gates_r1[0].id,
+            plan_revision_id=res2.revision_id,
+            plan_id=plan.id,
+            repository_id=repo.id,
+            snapshot_id=snap.id,
+            sequence_no=99,
+            previous_state="pending",
+            new_state="skipped",
+            transition_reason="Illegal cross-rev gate event",
+            actor_id="tester",
+            actor_type="human",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    with pytest.raises(IntegrityError):
+        db_session.flush()
+    db_session.rollback()
+
+
+def test_carry_over_edge_cases_and_conditional_gate_completion(db_session):
+    repo, snap, selected = _seed_snapshot_with_selected_strategies(db_session)
+    action_strat = next(s for s in selected if s.requires_code_modification)
+    svc = RemediationPlanService(db_session)
+    human = PlanActorContext(actor_id="engineer:dana", actor_type="human")
+
+    res1 = svc.compose_and_persist(repo.id, snap.id, selected_strategy_ids=[action_strat.id])
+    plan, rev1 = svc.get_plan(repo.id, snap.id, res1.plan_id)
+    t1 = svc.list_tasks(repo.id, snap.id, rev1.id)[0]
+    gates1 = svc.list_validation_gates(repo.id, snap.id, rev1.id)
+
+    t1 = svc.transition_task_status(
+        repo.id, snap.id, t1.id, new_status=PlanTaskStatus.IN_PROGRESS, reason="Work", actor=human
+    )
+    t1 = svc.transition_task_status(
+        repo.id,
+        snap.id,
+        t1.id,
+        new_status=PlanTaskStatus.COMPLETED,
+        reason="Done",
+        actor=human,
+        completion_attestation=TaskCompletionAttestation(
+            criteria_satisfied=tuple(t1.completion_criteria_json),
+            evidence_refs=("ev-1",),
+            summary="Verified cleanly.",
+        ),
+    )
+    for g in gates1:
+        svc.transition_gate_status(
+            repo.id,
+            snap.id,
+            g.id,
+            new_status=PlanGateStatus.PASSED,
+            reason="Passed",
+            actor=human,
+            validation_evidence=_mk_trusted_evidence(),
+        )
+
+    # Case A: Changed completion criteria in catalog -> carry-over MUST be refused (stays pending)
+    base_tpl = DEFAULT_PLAN_TASK_CATALOG.require_for_strategy(action_strat.strategy_code)[0]
+    changed_criteria_catalog = PlanTaskCatalog(
+        (
+            base_tpl.model_copy(
+                update={"completion_criteria": ("New stricter criterion not previously satisfied.",)}
+            ),
+        )
+    )
+    res_crit = svc.create_revision(
+        repo.id,
+        snap.id,
+        plan.id,
+        revision_reason="Stricter completion criteria requires fresh verification.",
+        task_catalog=changed_criteria_catalog,
+        carry_over_completed_tasks=True,
+    )
+    assert res_crit.carried_over_task_ids == ()
+    assert svc.list_tasks(repo.id, snap.id, res_crit.revision_id)[0].status == PlanTaskStatus.PENDING.value
+
+    # Case B: Changed validation requirement category -> carry-over MUST be refused
+    changed_gate_catalog = PlanTaskCatalog(
+        (
+            base_tpl.model_copy(
+                update={
+                    "validation_gate_categories": base_tpl.validation_gate_categories
+                    + (PlanGateCategory.PERFORMANCE_BENCHMARK,)
+                }
+            ),
+        )
+    )
+    res_gate_chg = svc.create_revision(
+        repo.id,
+        snap.id,
+        plan.id,
+        revision_reason="Added new benchmark gate requirement.",
+        task_catalog=changed_gate_catalog,
+        carry_over_completed_tasks=True,
+    )
+    assert res_gate_chg.carried_over_task_ids == ()
+
+    # Case C: Conditional gate skipped allows completion, whereas required gate skipped blocks
+    g_req = svc.list_validation_gates(repo.id, snap.id, res_gate_chg.revision_id)[0]
+    cond_gate = RemediationPlanValidationGate(
+        id=str(uuid.uuid4()),
+        plan_revision_id=res_gate_chg.revision_id,
+        plan_id=plan.id,
+        repository_id=repo.id,
+        snapshot_id=snap.id,
+        gate_key="c" * 64,
+        gate_category="performance_benchmark",
+        requirement_level=GateRequirementLevel.CONDITIONAL.value,
+        status=PlanGateStatus.PENDING.value,
+        title="Conditional perf check",
+        description="Only needed for hot paths.",
+        check_target="src/auth.py",
+        failure_behavior="block_completion",
+    )
+    db_session.add(cond_gate)
+    db_session.commit()
+
+    # Transition conditional gate to skipped cleanly -> allowed; required gate skipped -> blocks completion
+    svc.transition_gate_status(
+        repo.id,
+        snap.id,
+        cond_gate.id,
+        new_status=PlanGateStatus.SKIPPED,
+        reason="Condition not triggered.",
+        actor=human,
+    )
+    plan_refreshed, _ = svc.get_plan(repo.id, snap.id, plan.id)
+    svc.transition_plan_status(
+        repo.id,
+        snap.id,
+        plan.id,
+        new_status=PlanStatus.APPROVED,
+        reason="Approved",
+        actor=human,
+        approval_attestation=PlanApprovalAttestation(approver=human, rationale="Approved cleanly"),
+    )
+    svc.transition_plan_status(
+        repo.id,
+        snap.id,
+        plan.id,
+        new_status=PlanStatus.IN_PROGRESS,
+        reason="Started",
+        actor=human,
+    )
+    for g in svc.list_validation_gates(repo.id, snap.id, res_gate_chg.revision_id):
+        if g.id == cond_gate.id:
+            continue
+        if g.id == g_req.id:
+            svc.transition_gate_status(
+                repo.id,
+                snap.id,
+                g.id,
+                new_status=PlanGateStatus.SKIPPED,
+                reason="Skipping required gate must still prevent completion",
+                actor=human,
+            )
+        else:
+            svc.transition_gate_status(
+                repo.id,
+                snap.id,
+                g.id,
+                new_status=PlanGateStatus.PASSED,
+                reason="Passed",
+                actor=human,
+                validation_evidence=_mk_trusted_evidence(),
+            )
+    for task_item in svc.list_tasks(repo.id, snap.id, res_gate_chg.revision_id):
+        task_item = svc.transition_task_status(
+            repo.id, snap.id, task_item.id, new_status=PlanTaskStatus.IN_PROGRESS, reason="Go", actor=human
+        )
+        svc.transition_task_status(
+            repo.id,
+            snap.id,
+            task_item.id,
+            new_status=PlanTaskStatus.COMPLETED,
+            reason="Done",
+            actor=human,
+            completion_attestation=TaskCompletionAttestation(
+                criteria_satisfied=tuple(task_item.completion_criteria_json),
+                evidence_refs=("ev-done",),
+                summary="Done.",
+            ),
+        )
+    with pytest.raises(ConflictError, match="remain unresolved"):
+        svc.transition_plan_status(
+            repo.id,
+            snap.id,
+            plan.id,
+            new_status=PlanStatus.COMPLETED,
+            reason="Skipped required gate should block completion",
+            actor=human,
+        )
+
+
+def test_bounded_performance_realistic_plan_sizes(db_session):
+    repo, snap, selected = _seed_snapshot_with_selected_strategies(db_session)
+    action_strat = next(s for s in selected if s.requires_code_modification)
+    svc = RemediationPlanService(db_session)
+
+    # 1. Small single-strategy plan
+    t0 = time.perf_counter()
+    res_small = svc.compose_and_persist(repo.id, snap.id, selected_strategy_ids=[action_strat.id])
+    small_persist_ms = (time.perf_counter() - t0) * 1000.0
+
+    # 2. Large near-limit valid plan (25 tasks * 3 gates = 75 <= MAX_PLAN_GATES=80)
+    base_tpl = DEFAULT_PLAN_TASK_CATALOG.require_for_strategy(action_strat.strategy_code)[0]
+    large_templates = tuple(
+        base_tpl.model_copy(
+            update={
+                "template_code": f"TPL-PERF-{i:02d}",
+                "title_template": f"Perf step {i:02d} on {{target}}",
+            }
+        )
+        for i in range(25)
+    )
+    large_catalog = PlanTaskCatalog(large_templates)
+
+    t1 = time.perf_counter()
+    res_large = svc.compose_and_persist(
+        repo.id,
+        snap.id,
+        selected_strategy_ids=[action_strat.id],
+        policy_version="perf-25",
+        task_catalog=large_catalog,
+    )
+    large_persist_ms = (time.perf_counter() - t1) * 1000.0
+    assert res_large.tasks_count == 25
+    assert res_large.gates_count == 25 * len(base_tpl.validation_gate_categories)
+
+    # 3. Verify MAX_PLAN_GATES (>80) blocks cleanly with CONFLICT_GATE_LIMIT_EXCEEDED rather than crashing
+    three_cats = (
+        PlanGateCategory.UNIT_TEST,
+        PlanGateCategory.STATIC_ANALYSIS,
+        PlanGateCategory.SECURITY_SCAN,
+    )
+    oversized_gate_templates = tuple(
+        base_tpl.model_copy(
+            update={
+                "template_code": f"TPL-GATE-OVER-{i:02d}",
+                "title_template": f"Over-gate step {i:02d} on {{target}}",
+                "validation_gate_categories": three_cats,
+            }
+        )
+        for i in range(30)
+    )
+    res_blocked = svc.compose_and_persist(
+        repo.id,
+        snap.id,
+        selected_strategy_ids=[action_strat.id],
+        policy_version="perf-gate-over",
+        task_catalog=PlanTaskCatalog(oversized_gate_templates),
+    )
+    assert res_blocked.status == PlanStatus.BLOCKED.value
+    assert res_blocked.tasks_count == 0
+    assert any(
+        c.conflict_code == "CONFLICT_GATE_LIMIT_EXCEEDED"
+        for c in svc.list_conflicts(repo.id, snap.id, res_blocked.revision_id)
+    )
+
+    t2 = time.perf_counter()
+    _plan, _rev = svc.get_plan(repo.id, snap.id, res_large.plan_id)
+    _tasks = svc.list_tasks(repo.id, snap.id, res_large.revision_id)
+    _deps = svc.list_dependencies(repo.id, snap.id, res_large.revision_id)
+    _gates = svc.list_validation_gates(repo.id, snap.id, res_large.revision_id)
+    retrieval_ms = (time.perf_counter() - t2) * 1000.0
+
+    # Sanity bound assertions (non-arbitrary generous thresholds to detect O(N^2)/regression hangs)
+    assert len(_tasks) == 25
+    assert len(_gates) == 25 * len(base_tpl.validation_gate_categories)
+    assert small_persist_ms < 5000.0
+    assert large_persist_ms < 10000.0
+    assert retrieval_ms < 5000.0
+    print(
+        f"\n[PERF] small_persist={small_persist_ms:.2f}ms "
+        f"large_25_tasks_75_gates_persist={large_persist_ms:.2f}ms "
+        f"retrieval={retrieval_ms:.2f}ms"
+    )
+
