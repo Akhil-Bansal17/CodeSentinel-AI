@@ -18,6 +18,8 @@ from backend.app.services.intelligence.plan_contracts import (
     DEFAULT_PLAN_POLICY_ID,
     DEFAULT_PLAN_POLICY_VERSION,
     GateRequirementLevel,
+    MAX_PLAN_EDGES,
+    MAX_PLAN_GATES,
     MAX_PLAN_TASKS,
     PlanCompositionInput,
     PlanCompositionResult,
@@ -409,6 +411,61 @@ class PlanComposer:
             strategies_by_task=contributing_strategies_by_task,
             generation_context=inp.generation_context,
         )
+
+        # Bounded edge / gate safeguards: NEVER crash with unhandled ValidationError or silently truncate!
+        if len(edges) > MAX_PLAN_EDGES or len(gates) > MAX_PLAN_GATES:
+            responsible_strats = sorted({s.strategy_id for s in ordered_strats})
+            if len(edges) > MAX_PLAN_EDGES:
+                extra_conflicts.append(
+                    _make_conflict(
+                        conflict_category="dependency",
+                        conflict_code="CONFLICT_EDGE_LIMIT_EXCEEDED",
+                        severity=PlanConflictSeverity.BLOCKING,
+                        involved_strategy_ids=responsible_strats,
+                        involved_decision_ids=inp.engineering_decision_ids,
+                        explanation=(
+                            f"Dependency expansion produced {len(edges)} edges, exceeding MAX_PLAN_EDGES={MAX_PLAN_EDGES}."
+                        ),
+                        suggested_resolution="Split selected strategies into smaller focused plans.",
+                    )
+                )
+            if len(gates) > MAX_PLAN_GATES:
+                extra_conflicts.append(
+                    _make_conflict(
+                        conflict_category="validation",
+                        conflict_code="CONFLICT_GATE_LIMIT_EXCEEDED",
+                        severity=PlanConflictSeverity.BLOCKING,
+                        involved_strategy_ids=responsible_strats,
+                        involved_decision_ids=inp.engineering_decision_ids,
+                        explanation=(
+                            f"Gate expansion produced {len(gates)} validation gates, exceeding MAX_PLAN_GATES={MAX_PLAN_GATES}."
+                        ),
+                        suggested_resolution="Split selected strategies into smaller focused plans.",
+                    )
+                )
+            blocked_draft = cls._build_blocked_draft(
+                inp=inp,
+                plan_id=plan_id,
+                plan_family_key=plan_family_key,
+                plan_key=plan_key,
+                decision_outcomes=decision_outcomes,
+                conflicts=tuple(extra_conflicts),
+                catalog_version=task_catalog.taxonomy_version,
+                summary=(
+                    f"Plan blocked: expanded edges ({len(edges)}) or gates ({len(gates)}) exceeded bounded limits."
+                ),
+            )
+            report = PlanReadinessValidator.validate(blocked_draft, strategies=ordered_strats)
+            return (
+                PlanCompositionResult(
+                    plan=blocked_draft,
+                    policy_id=inp.policy_id,
+                    policy_version=inp.policy_version,
+                    task_catalog_version=task_catalog.taxonomy_version,
+                    summary_reason=report.summary,
+                ),
+                report,
+            )
 
         # 7. Freeze Pre-Graph Task Drafts
         pre_tasks: List[PlanTaskDraft] = []
