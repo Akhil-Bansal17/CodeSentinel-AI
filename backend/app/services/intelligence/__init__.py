@@ -230,6 +230,21 @@ from backend.app.services.intelligence.orchestrator import (
     MAX_CONCURRENT_SCHEDULED_STEPS_PER_RUN,
     calculate_intelligence_progress,
 )
+from backend.app.services.intelligence.orchestration_contracts import (
+    IntelligenceExecutionMode,
+    OrchestrationStageResult,
+    OrchestrationStageStatus,
+    OverallOrchestrationStatus,
+    PersistedDecisionRef,
+    PersistedPlanRef,
+    PersistedStrategyRef,
+    PipelineExecutionOptions,
+    PipelineOrchestrationResult,
+    StageErrorRecord,
+)
+from backend.app.services.intelligence.pipeline_coordinator import (
+    IntelligenceToPlanningCoordinator,
+)
 
 __all__ = [
     "AdapterExtractionResult",
@@ -418,4 +433,15 @@ __all__ = [
     "RemediationPlanService",
     "TaskCompletionAttestation",
     "TrustedValidationEvidence",
+    "IntelligenceExecutionMode",
+    "IntelligenceToPlanningCoordinator",
+    "OrchestrationStageResult",
+    "OrchestrationStageStatus",
+    "OverallOrchestrationStatus",
+    "PersistedDecisionRef",
+    "PersistedPlanRef",
+    "PersistedStrategyRef",
+    "PipelineExecutionOptions",
+    "PipelineOrchestrationResult",
+    "StageErrorRecord",
 ]

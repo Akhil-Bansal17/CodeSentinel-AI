@@ -5,6 +5,9 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from backend.app.services.intelligence.orchestration_contracts import IntelligenceExecutionMode
+from backend.app.services.intelligence.plan_contracts import PlanScope
+
 
 class IntelligenceRunCreateRequest(BaseModel):
     """Request payload for starting a coordinated repository intelligence assessment."""
@@ -49,6 +52,26 @@ class IntelligenceRunCreateRequest(BaseModel):
         ge=0,
         le=5,
         description="Automatic retry budget passed to eligible idempotent child jobs.",
+    )
+    execution_mode: IntelligenceExecutionMode = Field(
+        default=IntelligenceExecutionMode.INTELLIGENCE_ONLY,
+        description="Pipeline depth mode: intelligence_only, strategy_enabled, planning_enabled, or full_pipeline.",
+    )
+    plan_scope: PlanScope = Field(
+        default=PlanScope.SINGLE_DECISION,
+        description="Planning scope when planning stages run: single_decision (default) or explicit snapshot_bundle.",
+    )
+    include_decisions_in_intelligence_only: bool = Field(
+        default=False,
+        description="When execution_mode is intelligence_only, optionally also evaluate Engineering Decisions.",
+    )
+    reuse_existing_upstream: bool = Field(
+        default=True,
+        description="Reuse already-persisted deterministic upstream intelligence/decision/strategy outputs in planning_enabled mode.",
+    )
+    snapshot_bundle_decision_ids: Optional[List[str]] = Field(
+        default=None,
+        description="Optional explicit EngineeringDecision IDs to combine when plan_scope is snapshot_bundle.",
     )
 
 

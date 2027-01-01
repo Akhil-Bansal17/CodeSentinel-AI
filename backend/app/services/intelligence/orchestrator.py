@@ -26,6 +26,15 @@ from backend.app.models.intelligence import (
 )
 from backend.app.models.job import Job, JobStatus
 from backend.app.services.intelligence.aggregator import IntelligenceAggregatorService
+from backend.app.services.intelligence.orchestration_contracts import (
+    IntelligenceExecutionMode,
+    OverallOrchestrationStatus,
+    PipelineExecutionOptions,
+    PipelineOrchestrationResult,
+)
+from backend.app.services.intelligence.pipeline_coordinator import (
+    IntelligenceToPlanningCoordinator,
+)
 from backend.app.services.job_service import JobService, sanitize_error_summary
 
 MAX_CONCURRENT_SCHEDULED_STEPS_PER_RUN = 4
@@ -219,13 +228,16 @@ class IntelligenceOrchestratorService:
         snapshot_id: Optional[str],
         capabilities: Sequence[str],
         reingest: bool,
+        execution_mode: IntelligenceExecutionMode = IntelligenceExecutionMode.INTELLIGENCE_ONLY,
     ) -> str:
-        payload = {
+        payload: Dict[str, Any] = {
             "repository_id": repository_id,
             "snapshot_id": None if reingest else (snapshot_id or "latest"),
             "capabilities": sorted(capabilities),
             "reingest": bool(reingest),
         }
+        if execution_mode != IntelligenceExecutionMode.INTELLIGENCE_ONLY:
+            payload["execution_mode"] = execution_mode.value
         digest = hashlib.sha256(json.dumps(payload, sort_keys=True).encode("utf-8")).hexdigest()[:40]
         return f"intel-active:{digest}"
 
@@ -317,10 +329,19 @@ class IntelligenceOrchestratorService:
         idempotency_key: Optional[str] = None,
         initiated_by: Optional[str] = None,
         max_child_retries: int = 0,
+        execution_mode: IntelligenceExecutionMode = IntelligenceExecutionMode.INTELLIGENCE_ONLY,
+        pipeline_options: Optional[PipelineExecutionOptions] = None,
     ) -> RepositoryIntelligenceRun:
         """Create a persistent RepositoryIntelligenceRun, persist its DAG steps, and queue Stage A/B."""
         if max_child_retries < 0 or max_child_retries > 5:
             raise EntityValidationError("max_child_retries must be between 0 and 5.")
+
+        if pipeline_options is not None:
+            resolved_pipe_opts = pipeline_options
+            resolved_mode = pipeline_options.execution_mode
+        else:
+            resolved_mode = execution_mode
+            resolved_pipe_opts = PipelineExecutionOptions(execution_mode=resolved_mode)
 
         repo_stmt = select(Repository).where(Repository.id == repository_id)
         if self._is_postgresql():
@@ -360,6 +381,7 @@ class IntelligenceOrchestratorService:
             run_snapshot_id,
             ordered_caps,
             reingest=bool(reingest or will_ingest),
+            execution_mode=resolved_mode,
         )
 
         existing_active = self.db.scalar(
@@ -381,6 +403,9 @@ class IntelligenceOrchestratorService:
             "policy_json": policy_json,
             "max_child_retries": max_child_retries,
             "step_attempts": {cap: 1 for cap in ordered_caps},
+            "execution_mode": resolved_mode.value,
+            "pipeline_options": resolved_pipe_opts.model_dump(mode="json"),
+            "pipeline_retry_count": 0,
         }
 
         run = RepositoryIntelligenceRun(
@@ -779,14 +804,50 @@ class IntelligenceOrchestratorService:
             run.completed_at = None
             self.db.commit()
 
-            self._materialize_domain_and_correlations(run_id)
+            pipe_result = self._materialize_domain_and_correlations(run_id)
 
             final_run = self._lock_and_load_run(run_id)
-            final_run.status = target_terminal_status
-            final_run.current_stage = target_terminal_status
-            final_run.progress_percent = target_progress
-            final_run.error_code = target_error_code
-            final_run.error_summary = target_error_summary
+            run_opts = dict(final_run.options_json or {})
+            mode_str = str(run_opts.get("execution_mode") or IntelligenceExecutionMode.INTELLIGENCE_ONLY.value)
+
+            resolved_status = target_terminal_status
+            resolved_error_code = target_error_code
+            resolved_error_summary = target_error_summary
+
+            if pipe_result is not None:
+                summary_copy = dict(final_run.summary_json or {})
+                summary_copy["pipeline_orchestration"] = pipe_result.model_dump(mode="json")
+                final_run.summary_json = summary_copy
+
+                if mode_str != IntelligenceExecutionMode.INTELLIGENCE_ONLY.value:
+                    if pipe_result.overall_status == OverallOrchestrationStatus.FAILED:
+                        resolved_status = (
+                            IntelligenceRunStatus.PARTIALLY_SUCCEEDED.value
+                            if target_terminal_status == IntelligenceRunStatus.SUCCEEDED.value
+                            else IntelligenceRunStatus.FAILED.value
+                        )
+                        failed_stages = [e.stage_name for e in pipe_result.errors] or ["pipeline"]
+                        resolved_error_code = "PIPELINE_STAGE_FAILURE"
+                        resolved_error_summary = sanitize_error_summary(
+                            f"Downstream orchestration failed in: {', '.join(failed_stages)}."
+                        )
+                    elif pipe_result.overall_status == OverallOrchestrationStatus.PARTIALLY_COMPLETED:
+                        resolved_status = IntelligenceRunStatus.PARTIALLY_SUCCEEDED.value
+                        failed_stages = [e.stage_name for e in pipe_result.errors] or ["downstream_stage"]
+                        resolved_error_code = "PARTIAL_INTELLIGENCE_FAILURE"
+                        resolved_error_summary = sanitize_error_summary(
+                            f"Completed with partial downstream failures in: {', '.join(failed_stages)}."
+                        )
+
+            final_run.status = resolved_status
+            final_run.current_stage = resolved_status
+            final_run.progress_percent = (
+                target_progress
+                if resolved_status == IntelligenceRunStatus.SUCCEEDED.value
+                else min(float(target_progress or 0.0), 99.9)
+            )
+            final_run.error_code = resolved_error_code
+            final_run.error_summary = resolved_error_summary
             final_run.completed_at = target_completed_at
             final_run.active_dedup_key = None
             final_run.updated_at = datetime.now(timezone.utc)
@@ -796,54 +857,53 @@ class IntelligenceOrchestratorService:
 
         return self.get_run(run_id)
 
-    def _materialize_domain_and_correlations(self, run_id: str) -> None:
-        """Execute Phases 5.1-5.4 intelligence materialization in sequence with isolated error boundaries."""
+    def orchestrate_snapshot(
+        self,
+        repository_id: str,
+        snapshot_id: str,
+        *,
+        options: Optional[PipelineExecutionOptions] = None,
+        intelligence_run_id: Optional[str] = None,
+        retry_count: int = 0,
+    ) -> PipelineOrchestrationResult:
+        """Run synchronous intelligence -> decision -> strategy -> plan orchestration on a completed snapshot."""
+        return IntelligenceToPlanningCoordinator(self.db).execute_snapshot(
+            repository_id,
+            snapshot_id,
+            options=options,
+            intelligence_run_id=intelligence_run_id,
+            retry_count=retry_count,
+        )
+
+    def _materialize_domain_and_correlations(
+        self, run_id: str
+    ) -> Optional[PipelineOrchestrationResult]:
+        """Execute Phases 5.1-5.5.3 orchestration cleanly for a settled RepositoryIntelligenceRun."""
+        run = self.get_run(run_id)
+        if not run.snapshot_id:
+            return None
+
+        raw_opts = dict(run.options_json or {})
+        raw_pipe = dict(raw_opts.get("pipeline_options") or {})
+        if "execution_mode" not in raw_pipe and raw_opts.get("execution_mode"):
+            raw_pipe["execution_mode"] = raw_opts["execution_mode"]
         try:
-            from backend.app.services.intelligence.correlation_engine import CorrelationEngine
-            from backend.app.services.intelligence.normalizer import IntelligenceNormalizationPipeline
-            from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
+            opts = PipelineExecutionOptions(**raw_pipe)
+        except Exception:
+            opts = PipelineExecutionOptions()
 
-            IntelligenceNormalizationPipeline(self.db).normalize_intelligence_run(
-                run_id, persist=True
-            )
-            CorrelationEngine(self.db).correlate_intelligence_run(
-                run_id, persist=True
-            )
-            RootCauseAnalyzer(self.db).analyze_intelligence_run(
-                run_id, persist=True
-            )
-        except Exception as exc:
-            logger.warning(
-                "Normalized domain/correlation/RCA materialization skipped for run [%s]: %s",
-                run_id,
-                exc,
-            )
-            try:
-                self.db.rollback()
-            except Exception:
-                pass
-            return
-
-        try:
-            from backend.app.services.intelligence.impact_analyzer import ImpactAnalysisService
-            from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
-
-            ImpactAnalysisService(self.db).analyze_intelligence_run(
-                run_id, persist=True
-            )
-            RiskAssessmentService(self.db).assess_intelligence_run(
-                run_id, persist=True
-            )
-        except Exception as exc:
-            logger.warning(
-                "Impact/Risk Phase 5.4 materialization skipped for run [%s] (Phases 5.1-5.3 preserved): %s",
-                run_id,
-                exc,
-            )
-            try:
-                self.db.rollback()
-            except Exception:
-                pass
+        retry_cnt = int(raw_opts.get("pipeline_retry_count", 0) or 0)
+        return IntelligenceToPlanningCoordinator(self.db).execute_snapshot(
+            run.repository_id,
+            run.snapshot_id,
+            options=opts,
+            intelligence_run_id=run.id,
+            retry_count=retry_cnt,
+            allow_reuse_in_planning_mode=(
+                opts.execution_mode == IntelligenceExecutionMode.PLANNING_ENABLED
+                or retry_cnt > 0
+            ),
+        )
 
     def on_child_job_update(self, job_id: str) -> Optional[RepositoryIntelligenceRun]:
         """Reconcile any parent intelligence run linked to child job_id."""
@@ -975,17 +1035,33 @@ class IntelligenceOrchestratorService:
             }
             and (requested_filter is None or s.capability in requested_filter)
         ]
-        if not eligible:
+        pipe_partial = bool(
+            (run.summary_json or {})
+            .get("pipeline_orchestration", {})
+            .get("partial_completion")
+        )
+        can_retry_pipeline = not eligible and capabilities is None and pipe_partial
+        if not eligible and not can_retry_pipeline:
             raise ConflictError(
                 "No failed or blocked steps match the retry request.",
                 details={"run_id": run_id},
             )
+
+        raw_mode = str(
+            (run.options_json or {}).get("execution_mode")
+            or IntelligenceExecutionMode.INTELLIGENCE_ONLY.value
+        )
+        try:
+            resolved_mode = IntelligenceExecutionMode(raw_mode)
+        except ValueError:
+            resolved_mode = IntelligenceExecutionMode.INTELLIGENCE_ONLY
 
         dedup_key = self.compute_active_dedup_key(
             run.repository_id,
             run.snapshot_id,
             run.requested_capabilities_json or [],
             reingest=bool((run.options_json or {}).get("reingest", False)),
+            execution_mode=resolved_mode,
         )
         other_active = self.db.scalar(
             select(RepositoryIntelligenceRun).where(
@@ -1008,6 +1084,8 @@ class IntelligenceOrchestratorService:
             step.result_ref_json = None
 
         options["step_attempts"] = attempts
+        if can_retry_pipeline or pipe_partial:
+            options["pipeline_retry_count"] = int(options.get("pipeline_retry_count", 0) or 0) + 1
         run.options_json = options
         self._validate_transition(current, IntelligenceRunStatus.RUNNING)
         run.status = IntelligenceRunStatus.RUNNING.value

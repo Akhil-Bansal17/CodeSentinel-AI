@@ -6,6 +6,7 @@ from fastapi import APIRouter, Body, Depends, Header, Query, status
 from sqlalchemy.orm import Session
 
 from backend.app.core.database import get_db
+from backend.app.core.exceptions import EntityValidationError
 from backend.app.models.intelligence import (
     IntelligenceRunStep,
     RepositoryIntelligenceRun,
@@ -69,6 +70,9 @@ from backend.app.services.intelligence.normalizer import IntelligenceNormalizati
 from backend.app.services.intelligence.orchestrator import (
     IntelligenceOrchestratorService,
     calculate_intelligence_progress,
+)
+from backend.app.services.intelligence.orchestration_contracts import (
+    PipelineExecutionOptions,
 )
 from backend.app.services.intelligence.rca_analyzer import RootCauseAnalyzer
 from backend.app.services.intelligence.risk_analyzer import RiskAssessmentService
@@ -175,6 +179,20 @@ def create_intelligence_run(
     req = request or IntelligenceRunCreateRequest()
     idem = (idempotency_key_header or "").strip() or req.idempotency_key
     orchestrator = IntelligenceOrchestratorService(db)
+    try:
+        pipe_opts = PipelineExecutionOptions(
+            execution_mode=req.execution_mode,
+            plan_scope=req.plan_scope,
+            include_decisions_in_intelligence_only=req.include_decisions_in_intelligence_only,
+            reuse_existing_upstream=req.reuse_existing_upstream,
+            snapshot_bundle_decision_ids=(
+                tuple(req.snapshot_bundle_decision_ids)
+                if req.snapshot_bundle_decision_ids is not None
+                else None
+            ),
+        )
+    except ValueError as exc:
+        raise EntityValidationError(str(exc)) from exc
     run = orchestrator.create_intelligence_run(
         repository_id,
         capabilities=req.capabilities,
@@ -186,6 +204,8 @@ def create_intelligence_run(
         policy_json=req.policy_json,
         idempotency_key=idem,
         max_child_retries=req.max_child_retries,
+        execution_mode=req.execution_mode,
+        pipeline_options=pipe_opts,
     )
     return _serialize_detail(db, run)
 
