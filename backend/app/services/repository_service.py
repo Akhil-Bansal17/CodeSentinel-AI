@@ -8,6 +8,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import desc, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from backend.app.core.exceptions import (
@@ -100,29 +101,63 @@ class RepositoryService:
         return self.db.scalars(stmt).first()
 
     def list_repositories(self, page: int = 1, page_size: int = 20) -> RepositoryListResponse:
-        """List repositories paginated with latest snapshot attached."""
-        count_stmt = select(func.count(Repository.id))
-        total = self.db.scalar(count_stmt) or 0
+        """List repositories paginated with latest snapshot attached (N+1 free)."""
+        safe_page = max(1, page)
+        safe_page_size = max(1, min(page_size, 100))
 
-        offset = (page - 1) * page_size
+        count_stmt = select(func.count(Repository.id))
+        total = int(self.db.scalar(count_stmt) or 0)
+        if total == 0:
+            return RepositoryListResponse(
+                items=[],
+                total=0,
+                page=safe_page,
+                page_size=safe_page_size,
+            )
+
+        offset = (safe_page - 1) * safe_page_size
         stmt = (
             select(Repository)
             .order_by(desc(Repository.created_at))
             .offset(offset)
-            .limit(page_size)
+            .limit(safe_page_size)
         )
-        repos = self.db.scalars(stmt).all()
+        repos = list(self.db.scalars(stmt).all())
 
-        items = []
-        for repo in repos:
-            latest_snap = self.get_latest_snapshot(repo.id)
-            items.append(_to_repository_response(repo, latest_snap))
+        latest_by_repo: Dict[str, RepositorySnapshot] = {}
+        repo_ids = [r.id for r in repos]
+        if repo_ids:
+            ranked_subq = (
+                select(
+                    RepositorySnapshot.id.label("snap_id"),
+                    func.row_number()
+                    .over(
+                        partition_by=RepositorySnapshot.repository_id,
+                        order_by=(
+                            desc(RepositorySnapshot.started_at),
+                            desc(RepositorySnapshot.created_at),
+                            desc(RepositorySnapshot.id),
+                        ),
+                    )
+                    .label("rn"),
+                )
+                .where(RepositorySnapshot.repository_id.in_(repo_ids))
+                .subquery()
+            )
+            latest_snaps = self.db.scalars(
+                select(RepositorySnapshot)
+                .join(ranked_subq, RepositorySnapshot.id == ranked_subq.c.snap_id)
+                .where(ranked_subq.c.rn == 1)
+            ).all()
+            latest_by_repo = {s.repository_id: s for s in latest_snaps}
+
+        items = [_to_repository_response(repo, latest_by_repo.get(repo.id)) for repo in repos]
 
         return RepositoryListResponse(
             items=items,
             total=total,
-            page=page,
-            page_size=page_size,
+            page=safe_page,
+            page_size=safe_page_size,
         )
 
     def get_repository_details(self, repository_id: str) -> RepositoryResponse:
@@ -209,14 +244,27 @@ class RepositoryService:
     def delete_repository(self, repository_id: str) -> bool:
         """Delete repository database record and cascades (snapshots, files).
 
+        Preserves audit-restricted records such as RemediationPlans by rolling
+        back cleanly and raising ConflictError when FK RESTRICT prevents deletion.
         Never modifies or deletes local filesystem files.
         """
         repo = self.get_repository_by_id(repository_id)
         if not repo:
             raise NotFoundError("Repository", repository_id)
 
-        self.db.delete(repo)
-        self.db.commit()
+        try:
+            self.db.delete(repo)
+            self.db.commit()
+        except IntegrityError as exc:
+            self.db.rollback()
+            raise ConflictError(
+                "Repository cannot be deleted because immutable remediation plans or audit records depend on it.",
+                details={"repository_id": repository_id},
+            ) from exc
+        except Exception:
+            self.db.rollback()
+            raise
+
         logger.info("Deleted repository database record: %s (%s)", repo.name, repo.id)
         return True
 
@@ -371,25 +419,37 @@ class RepositoryService:
 
             failure_code = getattr(exc, "error_code", "INGESTION_FAILED")
             failure_reason = str(exc) if isinstance(exc, AppException) else "An unexpected ingestion error occurred."
+            repo_id = repo.id
+            snapshot_id = snapshot.id
 
-            # Mark snapshot as failed
-            snapshot.status = "failed"
-            snapshot.failure_code = failure_code
-            snapshot.failure_reason = failure_reason
-            snapshot.completed_at = datetime.now(timezone.utc)
-            self.db.add(snapshot)
+            try:
+                db_snap = self.db.get(RepositorySnapshot, snapshot_id) or snapshot
+                db_repo = self.db.get(Repository, repo_id) or repo
 
-            # Preserve last successful snapshot status on repo if one exists
-            last_successful = self.get_latest_snapshot(repo.id, only_completed=True)
-            if last_successful:
-                repo.status = "completed"
-            else:
-                repo.status = "failed"
-            repo.error_code = failure_code
-            repo.updated_at = datetime.now(timezone.utc)
-            self.db.add(repo)
+                db_snap.status = "failed"
+                db_snap.failure_code = failure_code
+                db_snap.failure_reason = failure_reason
+                db_snap.completed_at = datetime.now(timezone.utc)
+                self.db.add(db_snap)
 
-            self.db.commit()
+                # Preserve last successful snapshot status on repo if one exists
+                last_successful = self.get_latest_snapshot(repo_id, only_completed=True)
+                if last_successful:
+                    db_repo.status = "completed"
+                else:
+                    db_repo.status = "failed"
+                db_repo.error_code = failure_code
+                db_repo.updated_at = datetime.now(timezone.utc)
+                self.db.add(db_repo)
+
+                self.db.commit()
+            except Exception as record_exc:
+                self.db.rollback()
+                logger.warning(
+                    "Failed to persist failure metadata for repository %s: %s",
+                    repo_id,
+                    record_exc,
+                )
 
             # Re-raise so controller returns proper error code
             raise

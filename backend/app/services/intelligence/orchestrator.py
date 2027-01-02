@@ -665,14 +665,20 @@ class IntelligenceOrchestratorService:
             existing_job = self.db.scalar(select(Job).where(Job.idempotency_key == idem_key))
             if existing_job is None:
                 payload = self._build_child_job_payload(run, step.capability)
-                existing_job = job_service.create_job(
-                    job_type=step.capability,
-                    repository_id=run.repository_id,
-                    payload=payload,
-                    max_retries=max_retries,
-                    is_idempotent=True,
-                    idempotency_key=idem_key,
-                )
+                try:
+                    existing_job = job_service.create_job(
+                        job_type=step.capability,
+                        repository_id=run.repository_id,
+                        payload=payload,
+                        max_retries=max_retries,
+                        is_idempotent=True,
+                        idempotency_key=idem_key,
+                        commit=False,
+                    )
+                except ConflictError:
+                    existing_job = self.db.scalar(select(Job).where(Job.idempotency_key == idem_key))
+                    if existing_job is None:
+                        raise
 
             step.job_id = existing_job.id
             step.job = existing_job

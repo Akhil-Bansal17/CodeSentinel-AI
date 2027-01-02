@@ -567,11 +567,15 @@ class IntelligenceNormalizationPipeline:
         evidence: List[NormalizedEvidenceContract],
         links: List[EvidenceEntityLinkContract],
     ) -> None:
-        if self._is_postgresql():
-            self._persist_postgresql_upsert(entities=entities, evidence=evidence, links=links)
-        else:
-            self._persist_generic_batch(entities=entities, evidence=evidence, links=links)
-        self.db.commit()
+        try:
+            if self._is_postgresql():
+                self._persist_postgresql_upsert(entities=entities, evidence=evidence, links=links)
+            else:
+                self._persist_generic_batch(entities=entities, evidence=evidence, links=links)
+            self.db.commit()
+        except Exception:
+            self.db.rollback()
+            raise
 
     def _persist_postgresql_upsert(
         self,

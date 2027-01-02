@@ -562,38 +562,41 @@ class IntelligenceToPlanningCoordinator:
         p0 = time.perf_counter()
 
         try:
-            existing_decs = list(
-                self.db.scalars(
-                    select(EngineeringDecision)
-                    .where(
-                        EngineeringDecision.repository_id == repository_id,
-                        EngineeringDecision.snapshot_id == snapshot_id,
-                        EngineeringDecision.policy_id == opts.decision_policy_id,
-                        EngineeringDecision.policy_version == opts.decision_policy_version,
-                        EngineeringDecision.status != DecisionStatus.OBSOLETE.value,
-                    )
-                    .order_by(EngineeringDecision.priority_rank.asc(), EngineeringDecision.id.asc())
-                ).all()
-            )
-            active_rca_cnt = int(
-                self.db.scalar(
-                    select(func.count(RootCauseCandidate.id)).where(
-                        RootCauseCandidate.repository_id == repository_id,
-                        RootCauseCandidate.snapshot_id == snapshot_id,
-                        RootCauseCandidate.status != RootCauseStatus.OBSOLETE.value,
-                    )
-                )
-                or 0
-            )
             reused = False
+            dec_rows: Optional[List[EngineeringDecision]] = None
             metrics: Dict[str, object] = {}
 
-            if can_reuse and len(existing_decs) >= active_rca_cnt and (active_rca_cnt == 0 or existing_decs):
-                reused = True
-                dec_rows = existing_decs
-                metrics["root_causes_considered"] = active_rca_cnt
-                metrics["active_decisions_count"] = len(dec_rows)
-            else:
+            if can_reuse:
+                existing_decs = list(
+                    self.db.scalars(
+                        select(EngineeringDecision)
+                        .where(
+                            EngineeringDecision.repository_id == repository_id,
+                            EngineeringDecision.snapshot_id == snapshot_id,
+                            EngineeringDecision.policy_id == opts.decision_policy_id,
+                            EngineeringDecision.policy_version == opts.decision_policy_version,
+                            EngineeringDecision.status != DecisionStatus.OBSOLETE.value,
+                        )
+                        .order_by(EngineeringDecision.priority_rank.asc(), EngineeringDecision.id.asc())
+                    ).all()
+                )
+                active_rca_cnt = int(
+                    self.db.scalar(
+                        select(func.count(RootCauseCandidate.id)).where(
+                            RootCauseCandidate.repository_id == repository_id,
+                            RootCauseCandidate.snapshot_id == snapshot_id,
+                            RootCauseCandidate.status != RootCauseStatus.OBSOLETE.value,
+                        )
+                    )
+                    or 0
+                )
+                if len(existing_decs) >= active_rca_cnt and (active_rca_cnt == 0 or existing_decs):
+                    reused = True
+                    dec_rows = existing_decs
+                    metrics["root_causes_considered"] = active_rca_cnt
+                    metrics["active_decisions_count"] = len(dec_rows)
+
+            if dec_rows is None:
                 dec_actor = DecisionActorContext(
                     actor_id=opts.actor.actor_id,
                     actor_type=opts.actor.actor_type,
@@ -693,43 +696,46 @@ class IntelligenceToPlanningCoordinator:
         p0 = time.perf_counter()
 
         try:
-            existing_strats = list(
-                self.db.scalars(
-                    select(RemediationStrategy)
-                    .where(
-                        RemediationStrategy.repository_id == repository_id,
-                        RemediationStrategy.snapshot_id == snapshot_id,
-                        RemediationStrategy.policy_id == opts.strategy_policy_id,
-                        RemediationStrategy.policy_version == opts.strategy_policy_version,
-                        RemediationStrategy.status == StrategyStatus.ACTIVE.value,
-                    )
-                    .order_by(
-                        RemediationStrategy.engineering_decision_id.asc(),
-                        RemediationStrategy.recommendation_rank.asc(),
-                        RemediationStrategy.id.asc(),
-                    )
-                ).all()
-            )
-            active_dec_cnt = int(
-                self.db.scalar(
-                    select(func.count(EngineeringDecision.id)).where(
-                        EngineeringDecision.repository_id == repository_id,
-                        EngineeringDecision.snapshot_id == snapshot_id,
-                        EngineeringDecision.status != DecisionStatus.OBSOLETE.value,
-                    )
-                )
-                or 0
-            )
-            dec_ids_with_strats = {s.engineering_decision_id for s in existing_strats}
             reused = False
+            strat_rows: Optional[List[RemediationStrategy]] = None
             metrics: Dict[str, object] = {}
 
-            if can_reuse and (active_dec_cnt == 0 or len(dec_ids_with_strats) >= active_dec_cnt):
-                reused = True
-                strat_rows = existing_strats
-                metrics["decisions_considered"] = active_dec_cnt
-                metrics["active_strategies_count"] = len(strat_rows)
-            else:
+            if can_reuse:
+                existing_strats = list(
+                    self.db.scalars(
+                        select(RemediationStrategy)
+                        .where(
+                            RemediationStrategy.repository_id == repository_id,
+                            RemediationStrategy.snapshot_id == snapshot_id,
+                            RemediationStrategy.policy_id == opts.strategy_policy_id,
+                            RemediationStrategy.policy_version == opts.strategy_policy_version,
+                            RemediationStrategy.status == StrategyStatus.ACTIVE.value,
+                        )
+                        .order_by(
+                            RemediationStrategy.engineering_decision_id.asc(),
+                            RemediationStrategy.recommendation_rank.asc(),
+                            RemediationStrategy.id.asc(),
+                        )
+                    ).all()
+                )
+                active_dec_cnt = int(
+                    self.db.scalar(
+                        select(func.count(EngineeringDecision.id)).where(
+                            EngineeringDecision.repository_id == repository_id,
+                            EngineeringDecision.snapshot_id == snapshot_id,
+                            EngineeringDecision.status != DecisionStatus.OBSOLETE.value,
+                        )
+                    )
+                    or 0
+                )
+                dec_ids_with_strats = {s.engineering_decision_id for s in existing_strats}
+                if active_dec_cnt == 0 or len(dec_ids_with_strats) >= active_dec_cnt:
+                    reused = True
+                    strat_rows = existing_strats
+                    metrics["decisions_considered"] = active_dec_cnt
+                    metrics["active_strategies_count"] = len(strat_rows)
+
+            if strat_rows is None:
                 strat_actor = StrategyActorContext(
                     actor_id=opts.actor.actor_id,
                     actor_type=opts.actor.actor_type,

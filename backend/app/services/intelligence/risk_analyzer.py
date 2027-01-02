@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from sqlalchemy import desc, select, update
+from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
@@ -292,10 +292,14 @@ class RiskAssessmentService:
         if min_confidence is not None:
             conditions.append(RiskAssessment.risk_confidence_score >= min_confidence)
 
-        total = len(
-            list(self.db.scalars(select(RiskAssessment.id).where(*conditions)).all())
+        safe_page = max(1, page)
+        safe_page_size = max(1, min(page_size, RISK_BATCH_SIZE))
+        total = int(
+            self.db.scalar(select(func.count(RiskAssessment.id)).where(*conditions)) or 0
         )
-        offset = max(0, (page - 1) * page_size)
+        if total == 0:
+            return [], 0
+        offset = (safe_page - 1) * safe_page_size
         rows = list(
             self.db.scalars(
                 select(RiskAssessment)
@@ -306,7 +310,7 @@ class RiskAssessmentService:
                     RiskAssessment.root_cause_candidate_id.asc(),
                 )
                 .offset(offset)
-                .limit(page_size)
+                .limit(safe_page_size)
             ).all()
         )
         if not rows:
@@ -335,27 +339,30 @@ class RiskAssessmentService:
         if snap is None or snap.repository_id != repository_id:
             raise NotFoundError("RepositorySnapshot", snapshot_id)
 
-        rows = list(
-            self.db.scalars(
-                select(RiskAssessment).where(
-                    RiskAssessment.repository_id == repository_id,
-                    RiskAssessment.snapshot_id == snapshot_id,
-                )
-            ).all()
-        )
+        rows = self.db.execute(
+            select(
+                RiskAssessment.status,
+                RiskAssessment.risk_tier,
+                RiskAssessment.verification_status,
+                RiskAssessment.confidence_tier,
+            ).where(
+                RiskAssessment.repository_id == repository_id,
+                RiskAssessment.snapshot_id == snapshot_id,
+            )
+        ).all()
         active = 0
         obsolete = 0
         by_tier: Dict[str, int] = defaultdict(int)
         by_verif: Dict[str, int] = defaultdict(int)
         by_conf: Dict[str, int] = defaultdict(int)
-        for r in rows:
-            if r.status == RiskStatus.OBSOLETE.value:
+        for status_val, r_tier, verif_val, c_tier in rows:
+            if status_val == RiskStatus.OBSOLETE.value:
                 obsolete += 1
             else:
                 active += 1
-                by_tier[r.risk_tier] += 1
-                by_verif[r.verification_status] += 1
-                by_conf[r.confidence_tier] += 1
+                by_tier[r_tier] += 1
+                by_verif[verif_val] += 1
+                by_conf[c_tier] += 1
 
         return {
             "repository_id": repository_id,
@@ -431,36 +438,40 @@ class RiskAssessmentService:
                 }
             )
 
-        if self._is_postgresql():
-            self._upsert_postgresql(rows=rows)
-        else:
-            self._upsert_generic(rows=rows)
+        try:
+            if self._is_postgresql():
+                self._upsert_postgresql(rows=rows)
+            else:
+                self._upsert_generic(rows=rows)
 
-        obsolete_ids = list(
-            self.db.scalars(
-                select(RiskAssessment.id).where(
-                    RiskAssessment.repository_id == repository_id,
-                    RiskAssessment.snapshot_id == snapshot_id,
-                    RiskAssessment.status != RiskStatus.OBSOLETE.value,
-                    RiskAssessment.risk_key.notin_(active_keys) if active_keys else True,
-                )
-            ).all()
-        )
-        if obsolete_ids:
-            for start in range(0, len(obsolete_ids), RISK_BATCH_SIZE):
-                batch = obsolete_ids[start : start + RISK_BATCH_SIZE]
-                self.db.execute(
-                    update(RiskAssessment)
-                    .where(RiskAssessment.id.in_(batch))
-                    .values(
-                        status=RiskStatus.OBSOLETE.value,
-                        last_evaluated_at=evaluated_at,
-                        updated_at=evaluated_at,
+            obsolete_ids = list(
+                self.db.scalars(
+                    select(RiskAssessment.id).where(
+                        RiskAssessment.repository_id == repository_id,
+                        RiskAssessment.snapshot_id == snapshot_id,
+                        RiskAssessment.status != RiskStatus.OBSOLETE.value,
+                        RiskAssessment.risk_key.notin_(active_keys) if active_keys else True,
                     )
-                )
+                ).all()
+            )
+            if obsolete_ids:
+                for start in range(0, len(obsolete_ids), RISK_BATCH_SIZE):
+                    batch = obsolete_ids[start : start + RISK_BATCH_SIZE]
+                    self.db.execute(
+                        update(RiskAssessment)
+                        .where(RiskAssessment.id.in_(batch))
+                        .values(
+                            status=RiskStatus.OBSOLETE.value,
+                            last_evaluated_at=evaluated_at,
+                            updated_at=evaluated_at,
+                        )
+                    )
 
-        self.db.commit()
-        return len(obsolete_ids)
+            self.db.commit()
+            return len(obsolete_ids)
+        except Exception:
+            self.db.rollback()
+            raise
 
     def _upsert_postgresql(self, *, rows: List[Dict[str, Any]]) -> None:
         for start in range(0, len(rows), RISK_BATCH_SIZE):

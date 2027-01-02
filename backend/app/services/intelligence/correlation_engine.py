@@ -228,27 +228,45 @@ class CorrelationEngine:
         if is_contextual is not None:
             filters.append(CorrelationGroup.is_contextual == is_contextual)
 
-        # Cross-dialect JSON engine filtering: PostgreSQL uses indexed containment cleanly,
-        # while SQLite inspects the filtered snapshot set safely without raw SQL injections.
-        rows_all = list(
-            self.db.scalars(
-                select(CorrelationGroup)
-                .where(*filters)
-                .order_by(
-                    CorrelationGroup.is_contextual.asc(),
-                    desc(CorrelationGroup.confidence),
-                    CorrelationGroup.correlation_key.asc(),
-                )
-            ).all()
+        safe_page = max(1, page)
+        safe_page_size = max(1, min(page_size, CORRELATION_BATCH_SIZE))
+        offset = (safe_page - 1) * safe_page_size
+        order_clauses = (
+            CorrelationGroup.is_contextual.asc(),
+            desc(CorrelationGroup.confidence),
+            CorrelationGroup.correlation_key.asc(),
         )
-        if source_engine:
-            rows_all = [
-                g for g in rows_all if source_engine in (g.source_engines_json or [])
-            ]
 
-        total = len(rows_all)
-        offset = (max(1, page) - 1) * page_size
-        page_rows = rows_all[offset : offset + page_size]
+        # Cross-dialect JSON engine filtering: PostgreSQL/SQLite fast path uses SQL COUNT + LIMIT
+        # when source_engine is omitted so large JSON columns are not loaded for unshown pages.
+        if not source_engine:
+            total = int(
+                self.db.scalar(select(func.count(CorrelationGroup.id)).where(*filters)) or 0
+            )
+            if total == 0:
+                return [], 0
+            page_rows = list(
+                self.db.scalars(
+                    select(CorrelationGroup)
+                    .where(*filters)
+                    .order_by(*order_clauses)
+                    .offset(offset)
+                    .limit(safe_page_size)
+                ).all()
+            )
+        else:
+            rows_all = [
+                g
+                for g in self.db.scalars(
+                    select(CorrelationGroup)
+                    .where(*filters)
+                    .order_by(*order_clauses)
+                ).all()
+                if source_engine in (g.source_engines_json or [])
+            ]
+            total = len(rows_all)
+            page_rows = rows_all[offset : offset + safe_page_size]
+
         if not page_rows:
             return [], total
 
@@ -278,27 +296,30 @@ class CorrelationEngine:
     ) -> Dict[str, Any]:
         """Return read-only correlation summary counts per type/tier for a snapshot."""
         self.verify_snapshot_access(repository_id, snapshot_id)
-        groups = list(
-            self.db.scalars(
-                select(CorrelationGroup).where(
-                    CorrelationGroup.repository_id == repository_id,
-                    CorrelationGroup.snapshot_id == snapshot_id,
-                )
-            ).all()
-        )
+        rows = self.db.execute(
+            select(
+                CorrelationGroup.status,
+                CorrelationGroup.correlation_type,
+                CorrelationGroup.confidence_tier,
+                CorrelationGroup.is_contextual,
+            ).where(
+                CorrelationGroup.repository_id == repository_id,
+                CorrelationGroup.snapshot_id == snapshot_id,
+            )
+        ).all()
         by_type: Dict[str, int] = defaultdict(int)
         by_tier: Dict[str, int] = defaultdict(int)
         active_count = 0
         obsolete_count = 0
         contextual_count = 0
-        for g in groups:
-            if g.status == CorrelationStatus.ACTIVE.value:
+        for status_val, corr_type, conf_tier, is_ctx in rows:
+            if status_val == CorrelationStatus.ACTIVE.value:
                 active_count += 1
-                by_type[g.correlation_type] += 1
-                by_tier[g.confidence_tier] += 1
-                if g.is_contextual:
+                by_type[corr_type] += 1
+                by_tier[conf_tier] += 1
+                if is_ctx:
                     contextual_count += 1
-            elif g.status == CorrelationStatus.OBSOLETE.value:
+            elif status_val == CorrelationStatus.OBSOLETE.value:
                 obsolete_count += 1
         return {
             "repository_id": repository_id,
@@ -547,49 +568,53 @@ class CorrelationEngine:
                     }
                 )
 
-        if self._is_postgresql():
-            self._upsert_postgresql(group_rows=group_rows, membership_rows=membership_rows)
-        else:
-            self._upsert_generic(group_rows=group_rows, membership_rows=membership_rows)
+        try:
+            if self._is_postgresql():
+                self._upsert_postgresql(group_rows=group_rows, membership_rows=membership_rows)
+            else:
+                self._upsert_generic(group_rows=group_rows, membership_rows=membership_rows)
 
-        obsolete_count = 0
-        if reconcile_obsolete:
-            obsolete_ids = list(
-                self.db.scalars(
-                    select(CorrelationGroup.id).where(
-                        CorrelationGroup.repository_id == repository_id,
-                        CorrelationGroup.snapshot_id == snapshot_id,
-                        CorrelationGroup.status == CorrelationStatus.ACTIVE.value,
-                        CorrelationGroup.correlation_key.notin_(active_keys)
-                        if active_keys
-                        else True,
-                    )
-                ).all()
-            )
-            if obsolete_ids:
-                obsolete_count = len(obsolete_ids)
-                for start in range(0, len(obsolete_ids), CORRELATION_BATCH_SIZE):
-                    batch_ids = obsolete_ids[start : start + CORRELATION_BATCH_SIZE]
-                    self.db.execute(
-                        update(CorrelationGroup)
-                        .where(CorrelationGroup.id.in_(batch_ids))
-                        .values(
-                            status=CorrelationStatus.OBSOLETE.value,
-                            last_evaluated_at=evaluated_at,
-                            updated_at=evaluated_at,
+            obsolete_count = 0
+            if reconcile_obsolete:
+                obsolete_ids = list(
+                    self.db.scalars(
+                        select(CorrelationGroup.id).where(
+                            CorrelationGroup.repository_id == repository_id,
+                            CorrelationGroup.snapshot_id == snapshot_id,
+                            CorrelationGroup.status == CorrelationStatus.ACTIVE.value,
+                            CorrelationGroup.correlation_key.notin_(active_keys)
+                            if active_keys
+                            else True,
                         )
-                    )
-                    self.db.execute(
-                        update(CorrelationMembership)
-                        .where(CorrelationMembership.correlation_group_id.in_(batch_ids))
-                        .values(
-                            status=CorrelationStatus.OBSOLETE.value,
-                            updated_at=evaluated_at,
+                    ).all()
+                )
+                if obsolete_ids:
+                    obsolete_count = len(obsolete_ids)
+                    for start in range(0, len(obsolete_ids), CORRELATION_BATCH_SIZE):
+                        batch_ids = obsolete_ids[start : start + CORRELATION_BATCH_SIZE]
+                        self.db.execute(
+                            update(CorrelationGroup)
+                            .where(CorrelationGroup.id.in_(batch_ids))
+                            .values(
+                                status=CorrelationStatus.OBSOLETE.value,
+                                last_evaluated_at=evaluated_at,
+                                updated_at=evaluated_at,
+                            )
                         )
-                    )
+                        self.db.execute(
+                            update(CorrelationMembership)
+                            .where(CorrelationMembership.correlation_group_id.in_(batch_ids))
+                            .values(
+                                status=CorrelationStatus.OBSOLETE.value,
+                                updated_at=evaluated_at,
+                            )
+                        )
 
-        self.db.commit()
-        return obsolete_count
+            self.db.commit()
+            return obsolete_count
+        except Exception:
+            self.db.rollback()
+            raise
 
     def _upsert_postgresql(
         self,

@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import desc, select, update
+from sqlalchemy import desc, func, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
@@ -409,10 +409,14 @@ class EngineeringDecisionService:
                 EngineeringDecision.root_cause_candidate_id == root_cause_candidate_id
             )
 
-        total = len(
-            list(self.db.scalars(select(EngineeringDecision.id).where(*conditions)).all())
+        safe_page = max(1, page)
+        safe_page_size = max(1, min(page_size, DECISION_BATCH_SIZE))
+        total = int(
+            self.db.scalar(select(func.count(EngineeringDecision.id)).where(*conditions)) or 0
         )
-        offset = max(0, (page - 1) * page_size)
+        if total == 0:
+            return [], 0
+        offset = (safe_page - 1) * safe_page_size
         rows = list(
             self.db.scalars(
                 select(EngineeringDecision)
@@ -423,7 +427,7 @@ class EngineeringDecisionService:
                     EngineeringDecision.root_cause_candidate_id.asc(),
                 )
                 .offset(offset)
-                .limit(page_size)
+                .limit(safe_page_size)
             ).all()
         )
         return [self._serialize_row(r) for r in rows], total
@@ -569,39 +573,43 @@ class EngineeringDecisionService:
                 }
             )
 
-        if self._is_postgresql():
-            self._upsert_postgresql(rows=rows)
-        else:
-            self._upsert_generic(rows=rows)
+        try:
+            if self._is_postgresql():
+                self._upsert_postgresql(rows=rows)
+            else:
+                self._upsert_generic(rows=rows)
 
-        # Reconcile ONLY within the exact (policy_id, policy_version) so older historical policy runs remain untouched
-        obsolete_ids = list(
-            self.db.scalars(
-                select(EngineeringDecision.id).where(
-                    EngineeringDecision.repository_id == repository_id,
-                    EngineeringDecision.snapshot_id == snapshot_id,
-                    EngineeringDecision.policy_id == policy_id,
-                    EngineeringDecision.policy_version == policy_version,
-                    EngineeringDecision.status != DecisionStatus.OBSOLETE.value,
-                    EngineeringDecision.decision_key.notin_(active_keys) if active_keys else True,
-                )
-            ).all()
-        )
-        if obsolete_ids:
-            for start in range(0, len(obsolete_ids), DECISION_BATCH_SIZE):
-                batch = obsolete_ids[start : start + DECISION_BATCH_SIZE]
-                self.db.execute(
-                    update(EngineeringDecision)
-                    .where(EngineeringDecision.id.in_(batch))
-                    .values(
-                        status=DecisionStatus.OBSOLETE.value,
-                        last_evaluated_at=evaluated_at,
-                        updated_at=evaluated_at,
+            # Reconcile ONLY within the exact (policy_id, policy_version) so older historical policy runs remain untouched
+            obsolete_ids = list(
+                self.db.scalars(
+                    select(EngineeringDecision.id).where(
+                        EngineeringDecision.repository_id == repository_id,
+                        EngineeringDecision.snapshot_id == snapshot_id,
+                        EngineeringDecision.policy_id == policy_id,
+                        EngineeringDecision.policy_version == policy_version,
+                        EngineeringDecision.status != DecisionStatus.OBSOLETE.value,
+                        EngineeringDecision.decision_key.notin_(active_keys) if active_keys else True,
                     )
-                )
+                ).all()
+            )
+            if obsolete_ids:
+                for start in range(0, len(obsolete_ids), DECISION_BATCH_SIZE):
+                    batch = obsolete_ids[start : start + DECISION_BATCH_SIZE]
+                    self.db.execute(
+                        update(EngineeringDecision)
+                        .where(EngineeringDecision.id.in_(batch))
+                        .values(
+                            status=DecisionStatus.OBSOLETE.value,
+                            last_evaluated_at=evaluated_at,
+                            updated_at=evaluated_at,
+                        )
+                    )
 
-        self.db.commit()
-        return len(obsolete_ids)
+            self.db.commit()
+            return len(obsolete_ids)
+        except Exception:
+            self.db.rollback()
+            raise
 
     def _upsert_postgresql(self, *, rows: List[Dict[str, Any]]) -> None:
         for start in range(0, len(rows), DECISION_BATCH_SIZE):

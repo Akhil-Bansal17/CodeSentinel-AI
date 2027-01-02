@@ -79,6 +79,7 @@ class JobService:
         max_retries: int = 0,
         is_idempotent: bool = True,
         idempotency_key: Optional[str] = None,
+        commit: bool = True,
     ) -> Job:
         """Validate inputs and persist a new job in 'queued' status."""
         clean_type = (job_type or "").strip()
@@ -140,15 +141,21 @@ class JobService:
         )
         self.db.add(job)
         try:
-            self.db.commit()
+            if commit:
+                self.db.commit()
+            else:
+                with self.db.begin_nested():
+                    self.db.flush()
         except IntegrityError as exc:
-            self.db.rollback()
+            if commit:
+                self.db.rollback()
             raise ConflictError(
                 "Duplicate job submission violates uniqueness constraints.",
                 details={"idempotency_key": clean_key},
             ) from exc
 
-        self.db.refresh(job)
+        if commit:
+            self.db.refresh(job)
         logger.info("Created persistent job [%s] type=%s repo=%s", job.id, job.job_type, job.repository_id)
         return job
 

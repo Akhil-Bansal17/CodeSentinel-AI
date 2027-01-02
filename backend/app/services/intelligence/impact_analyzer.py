@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from sqlalchemy import desc, exists, select, update
+from sqlalchemy import desc, exists, func, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
@@ -349,10 +349,14 @@ class ImpactAnalysisService:
                 )
             )
 
-        total = len(
-            list(self.db.scalars(select(ImpactAnalysis.id).where(*conditions)).all())
+        safe_page = max(1, page)
+        safe_page_size = max(1, min(page_size, IMPACT_BATCH_SIZE))
+        total = int(
+            self.db.scalar(select(func.count(ImpactAnalysis.id)).where(*conditions)) or 0
         )
-        offset = max(0, (page - 1) * page_size)
+        if total == 0:
+            return [], 0
+        offset = (safe_page - 1) * safe_page_size
         rows = list(
             self.db.scalars(
                 select(ImpactAnalysis)
@@ -363,7 +367,7 @@ class ImpactAnalysisService:
                     ImpactAnalysis.id.asc(),
                 )
                 .offset(offset)
-                .limit(page_size)
+                .limit(safe_page_size)
             ).all()
         )
         if not rows:
@@ -409,27 +413,30 @@ class ImpactAnalysisService:
         if snap is None or snap.repository_id != repository_id:
             raise NotFoundError("RepositorySnapshot", snapshot_id)
 
-        rows = list(
-            self.db.scalars(
-                select(ImpactAnalysis).where(
-                    ImpactAnalysis.repository_id == repository_id,
-                    ImpactAnalysis.snapshot_id == snapshot_id,
-                )
-            ).all()
-        )
+        rows = self.db.execute(
+            select(
+                ImpactAnalysis.status,
+                ImpactAnalysis.primary_classification,
+                ImpactAnalysis.direct_entity_count,
+                ImpactAnalysis.indirect_entity_count,
+            ).where(
+                ImpactAnalysis.repository_id == repository_id,
+                ImpactAnalysis.snapshot_id == snapshot_id,
+            )
+        ).all()
         active = 0
         obsolete = 0
         by_class: Dict[str, int] = defaultdict(int)
         total_direct = 0
         total_indirect = 0
-        for r in rows:
-            if r.status == ImpactStatus.OBSOLETE.value:
+        for status_val, prim_class, direct_cnt, indirect_cnt in rows:
+            if status_val == ImpactStatus.OBSOLETE.value:
                 obsolete += 1
             else:
                 active += 1
-                by_class[r.primary_classification] += 1
-                total_direct += r.direct_entity_count
-                total_indirect += r.indirect_entity_count
+                by_class[prim_class] += 1
+                total_direct += int(direct_cnt or 0)
+                total_indirect += int(indirect_cnt or 0)
 
         return {
             "repository_id": repository_id,
@@ -535,60 +542,64 @@ class ImpactAnalysisService:
                     }
                 )
 
-        if self._is_postgresql():
-            self._upsert_postgresql(impact_rows=impact_rows, node_rows=node_rows)
-        else:
-            self._upsert_generic(impact_rows=impact_rows, node_rows=node_rows)
+        try:
+            if self._is_postgresql():
+                self._upsert_postgresql(impact_rows=impact_rows, node_rows=node_rows)
+            else:
+                self._upsert_generic(impact_rows=impact_rows, node_rows=node_rows)
 
-        # Mark dropped nodes inside active impact analyses obsolete
-        for imp_id, keep_keys in active_node_keys_by_impact.items():
-            stale_node_ids = list(
+            # Mark dropped nodes inside active impact analyses obsolete
+            for imp_id, keep_keys in active_node_keys_by_impact.items():
+                stale_node_ids = list(
+                    self.db.scalars(
+                        select(ImpactNode.id).where(
+                            ImpactNode.impact_analysis_id == imp_id,
+                            ImpactNode.status != ImpactStatus.OBSOLETE.value,
+                            ImpactNode.node_key.notin_(keep_keys) if keep_keys else True,
+                        )
+                    ).all()
+                )
+                if stale_node_ids:
+                    self.db.execute(
+                        update(ImpactNode)
+                        .where(ImpactNode.id.in_(stale_node_ids))
+                        .values(status=ImpactStatus.OBSOLETE.value, updated_at=evaluated_at)
+                    )
+
+            # Reconcile obsolete ImpactAnalysis rows
+            obsolete_ids = list(
                 self.db.scalars(
-                    select(ImpactNode.id).where(
-                        ImpactNode.impact_analysis_id == imp_id,
-                        ImpactNode.status != ImpactStatus.OBSOLETE.value,
-                        ImpactNode.node_key.notin_(keep_keys) if keep_keys else True,
+                    select(ImpactAnalysis.id).where(
+                        ImpactAnalysis.repository_id == repository_id,
+                        ImpactAnalysis.snapshot_id == snapshot_id,
+                        ImpactAnalysis.status != ImpactStatus.OBSOLETE.value,
+                        ImpactAnalysis.impact_key.notin_(active_keys) if active_keys else True,
                     )
                 ).all()
             )
-            if stale_node_ids:
-                self.db.execute(
-                    update(ImpactNode)
-                    .where(ImpactNode.id.in_(stale_node_ids))
-                    .values(status=ImpactStatus.OBSOLETE.value, updated_at=evaluated_at)
-                )
-
-        # Reconcile obsolete ImpactAnalysis rows
-        obsolete_ids = list(
-            self.db.scalars(
-                select(ImpactAnalysis.id).where(
-                    ImpactAnalysis.repository_id == repository_id,
-                    ImpactAnalysis.snapshot_id == snapshot_id,
-                    ImpactAnalysis.status != ImpactStatus.OBSOLETE.value,
-                    ImpactAnalysis.impact_key.notin_(active_keys) if active_keys else True,
-                )
-            ).all()
-        )
-        if obsolete_ids:
-            for start in range(0, len(obsolete_ids), IMPACT_BATCH_SIZE):
-                batch_ids = obsolete_ids[start : start + IMPACT_BATCH_SIZE]
-                self.db.execute(
-                    update(ImpactAnalysis)
-                    .where(ImpactAnalysis.id.in_(batch_ids))
-                    .values(
-                        status=ImpactStatus.OBSOLETE.value,
-                        last_evaluated_at=evaluated_at,
-                        updated_at=evaluated_at,
+            if obsolete_ids:
+                for start in range(0, len(obsolete_ids), IMPACT_BATCH_SIZE):
+                    batch_ids = obsolete_ids[start : start + IMPACT_BATCH_SIZE]
+                    self.db.execute(
+                        update(ImpactAnalysis)
+                        .where(ImpactAnalysis.id.in_(batch_ids))
+                        .values(
+                            status=ImpactStatus.OBSOLETE.value,
+                            last_evaluated_at=evaluated_at,
+                            updated_at=evaluated_at,
+                        )
                     )
-                )
-                self.db.execute(
-                    update(ImpactNode)
-                    .where(ImpactNode.impact_analysis_id.in_(batch_ids))
-                    .values(status=ImpactStatus.OBSOLETE.value, updated_at=evaluated_at)
-                )
+                    self.db.execute(
+                        update(ImpactNode)
+                        .where(ImpactNode.impact_analysis_id.in_(batch_ids))
+                        .values(status=ImpactStatus.OBSOLETE.value, updated_at=evaluated_at)
+                    )
 
-        self.db.commit()
-        return len(obsolete_ids)
+            self.db.commit()
+            return len(obsolete_ids)
+        except Exception:
+            self.db.rollback()
+            raise
 
     def _upsert_postgresql(
         self,

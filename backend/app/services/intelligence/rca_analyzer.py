@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
-from sqlalchemy import case, desc, select, update
+from sqlalchemy import case, desc, func, select, update
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.orm import Session
 
@@ -227,27 +227,43 @@ class RootCauseAnalyzer:
         if verification_status:
             filters.append(RootCauseCandidate.verification_status == verification_status.lower())
 
-        rows_all = list(
-            self.db.scalars(
-                select(RootCauseCandidate)
-                .where(*filters)
-                .order_by(
-                    desc(RootCauseCandidate.confidence_score),
-                    RootCauseCandidate.candidate_key.asc(),
-                )
-            ).all()
+        safe_page = max(1, page)
+        safe_page_size = max(1, min(page_size, RCA_BATCH_SIZE))
+        offset = (safe_page - 1) * safe_page_size
+        order_clauses = (
+            desc(RootCauseCandidate.confidence_score),
+            RootCauseCandidate.candidate_key.asc(),
         )
-        if correlation_group_id:
+
+        if not correlation_group_id:
+            total = int(
+                self.db.scalar(select(func.count(RootCauseCandidate.id)).where(*filters)) or 0
+            )
+            if total == 0:
+                return [], 0
+            page_rows = list(
+                self.db.scalars(
+                    select(RootCauseCandidate)
+                    .where(*filters)
+                    .order_by(*order_clauses)
+                    .offset(offset)
+                    .limit(safe_page_size)
+                ).all()
+            )
+        else:
             rows_all = [
                 r
-                for r in rows_all
+                for r in self.db.scalars(
+                    select(RootCauseCandidate)
+                    .where(*filters)
+                    .order_by(*order_clauses)
+                ).all()
                 if r.correlation_group_id == correlation_group_id
                 or correlation_group_id in (r.correlation_group_ids_json or [])
             ]
+            total = len(rows_all)
+            page_rows = rows_all[offset : offset + safe_page_size]
 
-        total = len(rows_all)
-        offset = (max(1, page) - 1) * page_size
-        page_rows = rows_all[offset : offset + page_size]
         if not page_rows:
             return [], total
 
@@ -275,30 +291,33 @@ class RootCauseAnalyzer:
     def get_candidate_summary(self, repository_id: str, snapshot_id: str) -> Dict[str, Any]:
         """Return aggregate RCA candidate counts per status, verification state, and tier."""
         self.verify_snapshot_access(repository_id, snapshot_id)
-        rows = list(
-            self.db.scalars(
-                select(RootCauseCandidate).where(
-                    RootCauseCandidate.repository_id == repository_id,
-                    RootCauseCandidate.snapshot_id == snapshot_id,
-                )
-            ).all()
-        )
+        rows = self.db.execute(
+            select(
+                RootCauseCandidate.status,
+                RootCauseCandidate.verification_status,
+                RootCauseCandidate.confidence_tier,
+                RootCauseCandidate.candidate_type,
+            ).where(
+                RootCauseCandidate.repository_id == repository_id,
+                RootCauseCandidate.snapshot_id == snapshot_id,
+            )
+        ).all()
         by_status: Dict[str, int] = defaultdict(int)
         by_verif: Dict[str, int] = defaultdict(int)
         by_tier: Dict[str, int] = defaultdict(int)
         by_type: Dict[str, int] = defaultdict(int)
         active_total = 0
 
-        for r in rows:
-            by_status[r.status] += 1
-            if r.status not in (
+        for status_val, verif_val, tier_val, ctype_val in rows:
+            by_status[status_val] += 1
+            if status_val not in (
                 RootCauseStatus.OBSOLETE.value,
                 RootCauseStatus.REJECTED.value,
             ):
                 active_total += 1
-                by_verif[r.verification_status] += 1
-                by_tier[r.confidence_tier] += 1
-                by_type[r.candidate_type] += 1
+                by_verif[verif_val] += 1
+                by_tier[tier_val] += 1
+                by_type[ctype_val] += 1
 
         return {
             "repository_id": repository_id,
@@ -665,54 +684,58 @@ class RootCauseAnalyzer:
                     }
                 )
 
-        if self._is_postgresql():
-            self._upsert_postgresql(cand_rows=cand_rows, ev_link_rows=ev_link_rows)
-        else:
-            self._upsert_generic(cand_rows=cand_rows, ev_link_rows=ev_link_rows)
+        try:
+            if self._is_postgresql():
+                self._upsert_postgresql(cand_rows=cand_rows, ev_link_rows=ev_link_rows)
+            else:
+                self._upsert_generic(cand_rows=cand_rows, ev_link_rows=ev_link_rows)
 
-        obsolete_count = 0
-        if reconcile_obsolete:
-            obsolete_ids = list(
-                self.db.scalars(
-                    select(RootCauseCandidate.id).where(
-                        RootCauseCandidate.repository_id == repository_id,
-                        RootCauseCandidate.snapshot_id == snapshot_id,
-                        RootCauseCandidate.status.notin_(
-                            [
-                                RootCauseStatus.OBSOLETE.value,
-                                RootCauseStatus.REJECTED.value,
-                            ]
-                        ),
-                        RootCauseCandidate.candidate_key.notin_(active_keys)
-                        if active_keys
-                        else True,
-                    )
-                ).all()
-            )
-            if obsolete_ids:
-                obsolete_count = len(obsolete_ids)
-                for start in range(0, len(obsolete_ids), RCA_BATCH_SIZE):
-                    batch_ids = obsolete_ids[start : start + RCA_BATCH_SIZE]
-                    self.db.execute(
-                        update(RootCauseCandidate)
-                        .where(RootCauseCandidate.id.in_(batch_ids))
-                        .values(
-                            status=RootCauseStatus.OBSOLETE.value,
-                            last_evaluated_at=evaluated_at,
-                            updated_at=evaluated_at,
+            obsolete_count = 0
+            if reconcile_obsolete:
+                obsolete_ids = list(
+                    self.db.scalars(
+                        select(RootCauseCandidate.id).where(
+                            RootCauseCandidate.repository_id == repository_id,
+                            RootCauseCandidate.snapshot_id == snapshot_id,
+                            RootCauseCandidate.status.notin_(
+                                [
+                                    RootCauseStatus.OBSOLETE.value,
+                                    RootCauseStatus.REJECTED.value,
+                                ]
+                            ),
+                            RootCauseCandidate.candidate_key.notin_(active_keys)
+                            if active_keys
+                            else True,
                         )
-                    )
-                    self.db.execute(
-                        update(RootCauseEvidence)
-                        .where(RootCauseEvidence.root_cause_candidate_id.in_(batch_ids))
-                        .values(
-                            status="obsolete",
-                            updated_at=evaluated_at,
+                    ).all()
+                )
+                if obsolete_ids:
+                    obsolete_count = len(obsolete_ids)
+                    for start in range(0, len(obsolete_ids), RCA_BATCH_SIZE):
+                        batch_ids = obsolete_ids[start : start + RCA_BATCH_SIZE]
+                        self.db.execute(
+                            update(RootCauseCandidate)
+                            .where(RootCauseCandidate.id.in_(batch_ids))
+                            .values(
+                                status=RootCauseStatus.OBSOLETE.value,
+                                last_evaluated_at=evaluated_at,
+                                updated_at=evaluated_at,
+                            )
                         )
-                    )
+                        self.db.execute(
+                            update(RootCauseEvidence)
+                            .where(RootCauseEvidence.root_cause_candidate_id.in_(batch_ids))
+                            .values(
+                                status="obsolete",
+                                updated_at=evaluated_at,
+                            )
+                        )
 
-        self.db.commit()
-        return obsolete_count
+            self.db.commit()
+            return obsolete_count
+        except Exception:
+            self.db.rollback()
+            raise
 
     def _upsert_postgresql(
         self,
